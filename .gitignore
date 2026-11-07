@@ -1,0 +1,10 @@
+third_party/
+.venv-*/
+outputs/
+results/
+data/generated/
+wandb/
+logs/
+__pycache__/
+*.pyc
+.DS_Store
