@@ -1,0 +1,3 @@
+# NVIDIA machines only (Ubuntu Omen, AWS). vLLM pins its own torch version.
+-r requirements.txt
+vllm

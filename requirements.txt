@@ -1,0 +1,7 @@
+# Core (Mac, Ubuntu, AWS). Install torch first on CUDA machines; see docs/SETUP.md.
+torch>=2.4
+transformers>=4.45,<5
+accelerate
+datasets>=3.0
+math-verify[antlr4_13_2]
+tqdm
