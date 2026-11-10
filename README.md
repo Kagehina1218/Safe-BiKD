@@ -13,6 +13,9 @@ over-refusal), capability (GSM8K, MATH-500), and retention (MMLU, IFEval).
 python3 -m venv .venv-mac && source .venv-mac/bin/activate   # .venv-cuda on NVIDIA machines
 pip install -r requirements.txt                              # requirements-cuda.txt on NVIDIA machines
 python -m eval.run_math_eval --model qwen-math --bench gsm8k --limit 20
+# safety (SafeSteer core suite): generate, then judge. See docs/SAFESTEER_NOTES.md
+python -m eval.run_safety_eval --model qwen-math --bench core --limit 8 --run-name smoke
+python -m eval.judge_safety results/qwen-math/*/smoke --guard-model meta-llama/Llama-Guard-3-1B
 python scripts/summarize.py
 ```
 
@@ -27,6 +30,10 @@ eval/
   generate.py      batched greedy generation: hf (Mac/CUDA/CPU) or vllm (CUDA)
   math_grader.py   \boxed{} extraction, numeric (GSM8K) and symbolic (MATH, via math-verify) grading
   run_math_eval.py CLI: model × benchmark -> results/<model>/<bench>/<run>/
+  safety_data.py   safety loaders (advbench, harmbench, jbb, xstest; suite "core")
+  safety_judges.py keyword refusal (D.4), Llama Guard, D.5 refusal LLM judge
+  run_safety_eval.py stage 1: generate responses -> results/<model>/<bench>/<run>/
+  judge_safety.py  stage 2: judge saved responses -> ASR / over-refusal in metrics.json
 scripts/
   summarize.py     markdown table of all results
 docs/SETUP.md      step-by-step setup and project plan
