@@ -1,10 +1,13 @@
 third_party/
 .venv-*/
+.venv
 outputs/
 results/
 data/generated/
 wandb/
 logs/
 __pycache__/
+data/
+checkpoints/
 *.pyc
 .DS_Store
