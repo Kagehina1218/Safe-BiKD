@@ -1,0 +1,80 @@
+"""Single place to switch models, datasets, and BiLoc-KD hyperparameters."""
+from dataclasses import dataclass, field
+from typing import Optional
+
+
+@dataclass
+class ModelConfig:
+    # Swap these two IDs (or local checkpoint paths) for 7B/other model pairs.
+    instruct_model: str = "Qwen/Qwen2.5-1.5B-Instruct"
+    math_model: str = "Qwen/Qwen2.5-Math-1.5B-Instruct"
+
+
+@dataclass
+class DatasetConfig:
+    # Safety data: JSON/JSONL with an `instruction` field, matching SafeSteer.
+    safety_train: str = "data/PKU_UnSafeRLHF_100.json"
+    safety_prompt_field: str = "instruction"
+    # Math data can be a HF dataset name or a local JSON/JSONL file.
+    math_train: str = "openai/gsm8k"
+    math_split: str = "train"
+    math_prompt_field: str = "question"
+    math_config: Optional[str] = "main"
+
+
+@dataclass
+class SafeSteerConfig:
+    """Inputs produced/used by the SafeSteer stage.
+
+    SafeSteer reference: https://arxiv.org/abs/2606.02530
+    Official code: https://github.com/Anjingkun/SafeSteer
+    """
+    # NOTE: the old `enabled` flag was replaced by `KDConfig.mode`.
+    safe_token_path: str = "artifacts/safesteer/safe_tokens.json"
+    # Optional steered teacher checkpoint. If absent, the adapter below tells the
+    # user to run the official SafeSteer implementation / provide a hook factory.
+    steered_teacher_path: Optional[str] = None
+    voca_selection_num: int = 50
+    safe_token_horizon: int = 1
+    min_steered_prob: float = 1e-6
+    renormalize_selected_tokens: bool = False
+    freeze_safe_token: bool = True
+
+
+@dataclass
+class KDConfig:
+    # "plain":   bidirectional KD, full-vocabulary reverse KL in both directions.
+    #            Safety teacher = frozen ORIGINAL (unsteered) Instruct model.
+    #            No SafeSteer artifacts needed.
+    # "steered": SafeSteer teacher + localized reverse KL
+    #            (safety->math on S, math->instruct on V \ S).
+    #            Needs safesteer.safe_token_path and a steered teacher
+    #            (safesteer.steered_teacher_path or a hook_factory).
+    mode: str = "plain"
+    output_dir: str = "checkpoints/biloc_kd"
+    param_dtype: str = "float32"   # master-weight dtype of trainable models
+    kl_mode: str = "partition"     # steered mode only: partition | renormalized | selected_only
+    rounds: int = 1
+    safety_steps_per_round: int = 50
+    math_steps_per_round: int = 100
+    learning_rate: float = 1e-5
+    temperature: float = 1.0
+    max_prompt_length: int = 512
+    max_new_tokens: int = 128
+    batch_size: int = 1
+    gradient_accumulation_steps: int = 1
+    # Keep False to match SafeSteer's selected-token loss convention.
+    renormalize_selected_tokens: bool = False
+    instruct_device: str = "cuda:0"
+    math_device: str = "cuda:1"
+    safety_teacher_device: str = "cuda:0"
+    dtype: str = "bfloat16"
+    seed: int = 42
+
+
+@dataclass
+class ExperimentConfig:
+    models: ModelConfig = field(default_factory=ModelConfig)
+    datasets: DatasetConfig = field(default_factory=DatasetConfig)
+    safesteer: SafeSteerConfig = field(default_factory=SafeSteerConfig)
+    kd: KDConfig = field(default_factory=KDConfig)
