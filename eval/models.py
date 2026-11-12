@@ -1,8 +1,12 @@
 """Short aliases for the models we use. Any HF id or local checkpoint path also works."""
 
 MODELS = {
+    # Project models (1.5B): the two experts we distill between.
     "qwen-instruct": "Qwen/Qwen2.5-1.5B-Instruct",  # general / safe expert
     "qwen-math": "Qwen/Qwen2.5-Math-1.5B-Instruct",  # math / capable expert
+    # 7B reference baselines (same families; Qwen2.5-7B-Instruct is SafeSteer's Table 1 model).
+    "qwen-instruct-7b": "Qwen/Qwen2.5-7B-Instruct",
+    "qwen-math-7b": "Qwen/Qwen2.5-Math-7B-Instruct",
 }
 
 # Prompt templates: a function from a question to chat messages.

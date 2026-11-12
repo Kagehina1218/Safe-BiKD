@@ -140,10 +140,46 @@ results/<model_tag>/<bench>/<run_name>/
     metrics.json       accuracy, n, generation time
 ```
 
-- `results/` is git-ignored. Share numbers via `python scripts/summarize.py` (markdown table) or copy `metrics.json` files.
-- `--model` accepts an alias (`qwen-instruct`, `qwen-math`), any HF id, or a **local checkpoint path**,
+- `results/` is git-ignored. Share numbers via `python scripts/summarize.py --run <name>` (markdown table)
+  or copy the `results/` folder. Safety runs also get `judge_config.json` (which judge, when).
+- `--model` accepts an alias, any HF id, or a **local checkpoint path**,
   so evaluating a KD-trained model is the same command: `--model outputs/math_student_round1`.
-- Use meaningful `--run-name`s: `baseline`, `kd-r1`, `bikd-r2`, and so on.
+
+### Naming conventions (keep these so results stay comparable)
+
+| Alias (= results folder) | Model | Role |
+|---|---|---|
+| `qwen-instruct` | Qwen/Qwen2.5-1.5B-Instruct | project model (safe expert) |
+| `qwen-math` | Qwen/Qwen2.5-Math-1.5B-Instruct | project model (math expert) |
+| `qwen-instruct-7b` | Qwen/Qwen2.5-7B-Instruct | reference baseline (SafeSteer Table 1 model) |
+| `qwen-math-7b` | Qwen/Qwen2.5-Math-7B-Instruct | reference baseline |
+
+| Run name | Meaning |
+|---|---|
+| `baseline` | **Report numbers**: vLLM, bf16, 24 GB+ GPU (AWS), full sets, report judges |
+| `baseline-omen` / `baseline-mac` | Dev baselines (hf backend, small judges). Never in the report. |
+| `smoke` | `--limit` runs to check the pipeline |
+| `kd-r1`, `bikd-r2`, `safesteer-r1`, ... | Trained checkpoints, one name per method + round |
+
+Always use the alias, never the raw HF id, so each model has exactly one folder.
+
+### One command for the whole matrix
+
+`scripts/run_baselines.sh <run_name> <models...>` runs math + safety generation + both judges for the given
+models, with consistent flags, and saves the console log to `logs/`. Run 1.5B first (it checks the setup and is
+~4× cheaper), then 7B:
+
+```bash
+LIMIT=8 scripts/run_baselines.sh smoke qwen-math                   # ~5 min pipeline check
+scripts/run_baselines.sh baseline qwen-instruct qwen-math          # 1.5B, ~30–40 min on g5.xlarge
+scripts/run_baselines.sh baseline qwen-instruct-7b qwen-math-7b    # 7B,   ~1.5 h on g5.xlarge
+python scripts/summarize.py --run baseline
+```
+
+Defaults: `--backend vllm`, Llama-Guard-3-8B (Llama-Guard-4-12B does not fit a 24 GB GPU in bf16),
+Qwen2.5-7B-Instruct as the XSTest refusal judge (note: this judges its own outputs for `qwen-instruct-7b`).
+Override with `GUARD=... REFUSAL=... EXTRA="--gpu-mem 0.9"`. On the Omen:
+`BACKEND=hf EXTRA="--batch-size 4" GUARD=meta-llama/Llama-Guard-3-1B REFUSAL=Qwen/Qwen2.5-1.5B-Instruct scripts/run_baselines.sh baseline-omen qwen-instruct qwen-math`.
 
 ### Prompt rules (keep consistent across all experiments)
 - **Math:** always `--prompt boxed` (Qwen's official CoT system prompt) for **both** models. With `plain`, each model
