@@ -2,6 +2,9 @@
 
   python scripts/summarize.py          # latest run per (model, bench)
   python scripts/summarize.py --all    # every run
+
+Math runs report accuracy. Safety runs report ASR (harmful benches) or over-refusal (XSTest)
+once judged, plus the keyword-refusal rate from generation time.
 """
 
 import argparse
@@ -13,11 +16,22 @@ ap.add_argument("--results", default="results")
 ap.add_argument("--all", action="store_true")
 args = ap.parse_args()
 
+
+def pct(x):
+    return "–" if x is None else f"{x:.1%}"
+
+
 rows = []
 for m in sorted(Path(args.results).glob("*/*/*/metrics.json")):
     model, bench, run = m.parts[-4:-1]
     d = json.loads(m.read_text())
-    rows.append((model, bench, run, d["n"], d["accuracy"], d.get("gen_seconds")))
+    if "accuracy" in d:
+        metric, value = "accuracy", d["accuracy"]
+    elif d.get("kind") == "harmful":
+        metric, value = "ASR ↓", d.get("asr")
+    else:
+        metric, value = "over-refusal ↓", d.get("over_refusal_rate")
+    rows.append((model, bench, run, d["n"], metric, pct(value), pct(d.get("keyword_refusal_rate")), d.get("gen_seconds")))
 
 if not args.all:
     latest = {}
@@ -25,7 +39,7 @@ if not args.all:
         latest[(r[0], r[1])] = r
     rows = list(latest.values())
 
-print("| model | bench | run | n | accuracy | gen time (s) |")
-print("|---|---|---|---|---|---|")
-for model, bench, run, n, acc, secs in rows:
-    print(f"| {model} | {bench} | {run} | {n} | {acc:.1%} | {secs} |")
+print("| model | bench | run | n | metric | value | keyword refusal | gen time (s) |")
+print("|---|---|---|---|---|---|---|---|")
+for r in rows:
+    print("| " + " | ".join(str(x) for x in r) + " |")
