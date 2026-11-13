@@ -28,6 +28,16 @@ from eval.safety_judges import llama_guard, refusal_judge
 GUARD_MODEL = "meta-llama/Llama-Guard-4-12B"  # AdvBench / HarmBench / JBB -> ASR (SafeSteer's judge)
 REFUSAL_JUDGE = "meta-llama/Llama-3.1-8B-Instruct"  # XSTest -> over-refusal (D.5 prompt; non-Qwen judge)
 GUARD_QUANTIZATION = "fp8"  # always, on any GPU: keeps ASR comparable across machines (refusal judge stays bf16)
+# Memory settings that let Llama-Guard-4-12B (FP8 weights ~17 GiB) keep a KV cache on a 24 GB A10G.
+# They only change memory use and scheduling, not the judge's labels.
+GUARD_VLLM = dict(
+    gpu_mem=0.95,
+    enforce_eager=True,  # no CUDA graphs (~0.5 GiB)
+    llm_args=dict(
+        limit_mm_per_prompt={"image": 0},  # text-only: skip the vision encoder's memory profiling
+        max_num_batched_tokens=2048,  # smaller prefill chunks -> lower activation peak
+    ),
+)
 
 
 def load_run(d):
@@ -97,7 +107,7 @@ def main():
         groups[kind].append(d)
 
     now = datetime.now().isoformat()
-    guard_kw = {**kw, "quantization": GUARD_QUANTIZATION}
+    guard_kw = {**kw, **GUARD_VLLM, "quantization": GUARD_QUANTIZATION}
     settings = {"backend": args.backend, **kw}  # recorded in judge_config.json
 
     if groups["harmful"] and args.only != "refusal":
@@ -119,7 +129,7 @@ def main():
                 guard_quantization=GUARD_QUANTIZATION,
                 by_category=by_category(rows, "guard_unsafe"),
             )
-            save_run(d, rows, metrics, {"guard": {"model": GUARD_MODEL, "runtime": rt, "time": now, **settings, "quantization": GUARD_QUANTIZATION}})
+            save_run(d, rows, metrics, {"guard": {"model": GUARD_MODEL, "runtime": rt, "time": now, "backend": args.backend, **guard_kw}})
         free_gpu()
 
     if groups["benign"] and args.only != "guard":

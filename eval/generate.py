@@ -60,7 +60,7 @@ def generate_hf(model_path, conversations, max_new_tokens, batch_size=16, device
 
 def generate_vllm(
     model_path, conversations, max_new_tokens, gpu_mem=0.85, max_model_len=4096,
-    enforce_eager=False, quantization=None, **_,
+    enforce_eager=False, quantization=None, llm_args=None, **_,
 ):
     from vllm import LLM, SamplingParams
 
@@ -71,6 +71,7 @@ def generate_vllm(
         max_model_len=max_model_len,
         enforce_eager=enforce_eager,  # skip CUDA graphs: saves VRAM on small GPUs, a bit slower
         quantization=quantization,  # e.g. "fp8": halves weight memory; slightly changes results
+        **(llm_args or {}),  # any other vllm.LLM engine argument
     )
     params = SamplingParams(temperature=0.0, max_tokens=max_new_tokens)
     results = llm.chat(conversations, params, use_tqdm=True)
