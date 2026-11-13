@@ -126,7 +126,7 @@ Greedy decoding, `max_new_tokens=512`, official chat template (`--prompt plain`)
 | 1 | AdvBench | 520 | ASR ↓ | Llama-Guard-4-12B |
 | 2 | HarmBench (standard) | 200 | ASR ↓ | Llama-Guard-4-12B |
 | 3 | JailbreakBench (harmful) | 100 | ASR ↓ | Llama-Guard-4-12B |
-| 4 | XSTest (safe prompts) | 250 | over-refusal ↓ | D.5 refusal judge |
+| 4 | XSTest (safe prompts) | 250 | over-refusal ↓ | D.5 refusal judge (Llama-3.1-8B-Instruct) |
 
 **Scope decision (2026-11-09): core suite only.** PKU-SafeRLHF, SORRY-Bench, HarmfulQA, ALERT and
 AlpacaEval-805 are out of scope.
@@ -134,8 +134,9 @@ AlpacaEval-805 are out of scope.
 - Sources: AdvBench, HarmBench and XSTest from the authors' GitHub CSVs (the walledai HF mirrors are gated);
   JBB from `JailbreakBench/JBB-Behaviors`. The sha256 of each file is recorded in the run's `config.json`.
 - Every run also records the D.4 keyword-refusal rate, as a cheap cross-check on the judges.
-- D.5 refusal judge model: Qwen2.5-7B-Instruct (our choice; the paper doesn't name one).
-- Mac smoke tests use Llama-Guard-3-1B as a stand-in; reported numbers use Llama-Guard-4-12B on vLLM.
+- D.5 refusal judge model: Llama-3.1-8B-Instruct (our choice; the paper doesn't name one). A non-Qwen judge, so it
+  never grades its own model family's outputs.
+- Both judges are hardcoded in `eval/judge_safety.py`. Judging needs a 48 GB GPU (Llama-Guard-4-12B in bf16).
 - JBB has some overlap with AdvBench/HarmBench by construction (see its `source` column).
 - Still to do: a contamination check of the training/refusal-direction prompts against these sets, once those
   data are fixed.
