@@ -12,9 +12,8 @@
 #   LIMIT    first N items per benchmark (smoke tests), e.g. LIMIT=8
 #   SKIP_JUDGE=1  generation only (e.g. on Mac / Omen, which can't hold the judges)
 #
-# Judges are fixed in eval/judge_safety.py: Llama-Guard-4-12B (AdvBench, HarmBench, JBB -> ASR)
-# and Llama-3.1-8B-Instruct (XSTest -> over-refusal). Llama Guard always runs in FP8 so it fits the
-# 24 GB A10G on AWS g5.xlarge.
+# Judges are fixed in eval/judge_safety.py: Llama-Guard-3-8B (AdvBench, HarmBench, JBB -> ASR)
+# and Llama-3.1-8B-Instruct (XSTest -> over-refusal). Both run in bf16 on the 24 GB A10G (g5.xlarge).
 #
 # Results go to results/<model>/<bench>/<run_name>/ and the full console log to logs/.
 set -euo pipefail

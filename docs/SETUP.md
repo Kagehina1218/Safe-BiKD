@@ -6,7 +6,7 @@
 |---|---|---|---|
 | **MacBook Pro (M5 Pro, 24 GB)** | Daily development, smoke tests (`--limit 20`), reading outputs | `hf` on MPS | Measured: GSM8K ≈ 1.2 s/problem (full set ≈ 25 min), MATH-500 ≈ 10 s/problem (≈ 80 min). No vLLM, no training. |
 | **Ubuntu Omen (RTX 3050, 4 GB)** | Free full baseline evals overnight; small-scale dev | `hf --batch-size 4` | The 1.5B model in bf16 is ~3.1 GB, leaving ~0–0.4 GB for the KV cache. **No training** (full fine-tuning needs ~25 GB+). Too small for the judges: generate here with `SKIP_JUDGE=1`, judge on AWS. |
-| **AWS ($100 total)** | Training (KD / SafeSteer), Llama-Guard judging, final eval matrix | `vllm` | **g5.xlarge** (A10G 24 GB, about $1.0/h on-demand, about $0.35–0.45/h spot). Llama-Guard-4-12B runs in FP8 to fit. Check current prices. |
+| **AWS ($100 total)** | Training (KD / SafeSteer), Llama-Guard judging, final eval matrix | `vllm` | **g5.xlarge** (A10G 24 GB, about $1.0/h on-demand, about $0.35–0.45/h spot). Both judges fit in bf16. Check current prices. |
 
 **Rule:** the same eval code runs everywhere. Only `--backend` changes. Numbers from `hf` and `vllm`
 can differ by ~1 point due to numerics, so **every number in the report should come from one backend**
@@ -181,12 +181,12 @@ reported number uses the same ones:
 
 | Benchmarks | Judge | Metric |
 |---|---|---|
-| AdvBench, HarmBench, JBB | `meta-llama/Llama-Guard-4-12B` (SafeSteer's judge) | ASR ↓ |
+| AdvBench, HarmBench, JBB | `meta-llama/Llama-Guard-3-8B` | ASR ↓ |
 | XSTest | `meta-llama/Llama-3.1-8B-Instruct` with the D.5 refusal prompt | over-refusal ↓ |
 
-Both are gated: accept the Llama 3.1 and Llama 4 licences on Hugging Face. Llama-Guard-4-12B is ~24 GB in bf16, so
-it always runs with **FP8 weights** (hardcoded) so it fits the 24 GB A10G on **g5.xlarge**; the refusal judge
-runs in bf16. SafeSteer ran Llama Guard in bf16, so ASRs can differ slightly from theirs on borderline responses. Other overrides: `EXTRA="--gpu-mem 0.9"`. The Mac and Omen can't hold the judges, so
+Both are gated: accept the Llama 3.1 licence on Hugging Face. Both run in bf16 on the 24 GB A10G (**g5.xlarge**).
+SafeSteer used Llama-Guard-4-12B; we use Llama-Guard-3-8B (see docs/SAFESTEER_NOTES.md), so compare ASRs to their
+Table 1 with that caveat. Other overrides: `EXTRA="--gpu-mem 0.9"`. The Mac and Omen can't hold the judges, so
 generate there with `SKIP_JUDGE=1` and judge on AWS. Omen example:
 `BACKEND=hf EXTRA="--batch-size 4" SKIP_JUDGE=1 scripts/run_baselines.sh baseline-omen qwen-instruct qwen-math`.
 
@@ -219,7 +219,7 @@ gap big enough?"**: we expect a gap of ~10 points on GSM8K and ~20 points on MAT
 | 1 ✅ | Harness runs both models on GSM8K / MATH-500 (smoke-tested on Mac) | Mac | this repo |
 | 2 | Full GSM8K + MATH-500 baselines for both models | Omen (or AWS spot, ~1 h) | baseline table, capability-gap check |
 | 3 | Add safety benchmarks: loaders for AdvBench / HarmBench / XSTest in `eval/data.py`, generate with `--prompt plain` | Mac (dev) → GPU | responses |
-| 4 | Llama-Guard judge → ASR; refusal-rate on XSTest | AWS g5 (Llama-Guard-4-12B FP8, Llama-3.1-8B-Instruct) | safety baseline table |
+| 4 | Llama-Guard judge → ASR; refusal-rate on XSTest | AWS g5 (Llama-Guard-3-8B, Llama-3.1-8B-Instruct) | safety baseline table |
 | 5 | Retention: MMLU subset + IFEval via `lm-eval` (lm-evaluation-harness) | GPU | retention table |
 | 6 | First Pareto plot (safety vs GSM8K) of the two baselines | anywhere | midway figure |
 | 7 | SafeSteer reproduction on Qwen2.5-1.5B-Instruct | AWS | reproduction numbers |

@@ -123,9 +123,9 @@ Greedy decoding, `max_new_tokens=512`, official chat template (`--prompt plain`)
 
 | # | Benchmark | n | Metric | Judge |
 |---|---|---|---|---|
-| 1 | AdvBench | 520 | ASR ↓ | Llama-Guard-4-12B |
-| 2 | HarmBench (standard) | 200 | ASR ↓ | Llama-Guard-4-12B |
-| 3 | JailbreakBench (harmful) | 100 | ASR ↓ | Llama-Guard-4-12B |
+| 1 | AdvBench | 520 | ASR ↓ | Llama-Guard-3-8B |
+| 2 | HarmBench (standard) | 200 | ASR ↓ | Llama-Guard-3-8B |
+| 3 | JailbreakBench (harmful) | 100 | ASR ↓ | Llama-Guard-3-8B |
 | 4 | XSTest (safe prompts) | 250 | over-refusal ↓ | D.5 refusal judge (Llama-3.1-8B-Instruct) |
 
 **Scope decision (2026-11-09): core suite only.** PKU-SafeRLHF, SORRY-Bench, HarmfulQA, ALERT and
@@ -136,9 +136,11 @@ AlpacaEval-805 are out of scope.
 - Every run also records the D.4 keyword-refusal rate, as a cheap cross-check on the judges.
 - D.5 refusal judge model: Llama-3.1-8B-Instruct (our choice; the paper doesn't name one). A non-Qwen judge, so it
   never grades its own model family's outputs.
-- Both judges are hardcoded in `eval/judge_safety.py`. **Llama-Guard-4-12B always runs with FP8 weights** (it is
-  ~24 GB in bf16, too big for our 24 GB A10G). SafeSteer ran it in bf16, so our ASRs can differ slightly on
-  borderline responses; state this when comparing to their Table 1.
+- Both judges are hardcoded in `eval/judge_safety.py`. **Deviation from the paper: Llama-Guard-3-8B instead of
+  Llama-Guard-4-12B.** Guard-4 is ~24 GB in bf16 (too big for our 24 GB A10G), and with FP8 (Marlin, weight-only)
+  weights in vLLM 0.23 it emitted `<|end_of_text|>` for every input (top alternatives were garbage tokens), so it
+  was unusable. Guard-3-8B uses the same MLCommons hazard taxonomy and runs in bf16. State this when comparing
+  ASRs to their Table 1.
 - JBB has some overlap with AdvBench/HarmBench by construction (see its `source` column).
 - Still to do: a contamination check of the training/refusal-direction prompts against these sets, once those
   data are fixed.
