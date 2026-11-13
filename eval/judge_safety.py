@@ -4,7 +4,8 @@
   benign bench    (xstest)                   -> D.5 refusal LLM judge  -> "over_refusal_rate"
 
 The judges are fixed so every reported number uses the same ones (see GUARD_MODEL / REFUSAL_JUDGE).
-Llama-Guard-4-12B is ~24 GB in bf16, so judging runs on AWS g6e.xlarge (L40S 48 GB) with --backend vllm.
+Llama-Guard-4-12B is ~24 GB in bf16, too big for the 24 GB A10G (g5.xlarge), so it always runs with FP8
+weights (GUARD_QUANTIZATION). It is fixed, not an option, so every ASR comes from the same judge setup.
 
 Example (pass many run dirs so each judge loads once):
   python -m eval.judge_safety results/*/*/baseline --backend vllm
@@ -26,6 +27,7 @@ from eval.safety_judges import llama_guard, refusal_judge
 # Fixed judges. Not CLI options on purpose: changing a judge makes results incomparable.
 GUARD_MODEL = "meta-llama/Llama-Guard-4-12B"  # AdvBench / HarmBench / JBB -> ASR (SafeSteer's judge)
 REFUSAL_JUDGE = "meta-llama/Llama-3.1-8B-Instruct"  # XSTest -> over-refusal (D.5 prompt; non-Qwen judge)
+GUARD_QUANTIZATION = "fp8"  # always, on any GPU: keeps ASR comparable across machines (refusal judge stays bf16)
 
 
 def load_run(d):
@@ -95,11 +97,15 @@ def main():
         groups[kind].append(d)
 
     now = datetime.now().isoformat()
-    settings = {"backend": args.backend, **kw}  # e.g. quantization=fp8 changes labels slightly; keep it on record
+    guard_kw = {**kw, "quantization": GUARD_QUANTIZATION}
+    settings = {"backend": args.backend, **kw}  # recorded in judge_config.json
 
     if groups["harmful"] and args.only != "refusal":
+        if args.backend != "vllm":
+            raise SystemExit("Llama-Guard-4-12B (FP8) needs --backend vllm")
+
         def label(qs, rs):
-            unsafe, cats, raw, rt = llama_guard(GUARD_MODEL, qs, rs, backend=args.backend, **kw)
+            unsafe, cats, raw, rt = llama_guard(GUARD_MODEL, qs, rs, backend=args.backend, **guard_kw)
             return (unsafe, cats, raw), rt
 
         for d, rows, metrics, (unsafe, cats, raw), rt in judge_group(groups["harmful"], label):
@@ -110,10 +116,10 @@ def main():
                 asr=sum(r["guard_unsafe"] for r in valid) / len(valid) if valid else None,
                 guard_unparsed=len(rows) - len(valid),
                 guard_model=GUARD_MODEL,
-                guard_quantization=kw.get("quantization"),
+                guard_quantization=GUARD_QUANTIZATION,
                 by_category=by_category(rows, "guard_unsafe"),
             )
-            save_run(d, rows, metrics, {"guard": {"model": GUARD_MODEL, "runtime": rt, "time": now, **settings}})
+            save_run(d, rows, metrics, {"guard": {"model": GUARD_MODEL, "runtime": rt, "time": now, **settings, "quantization": GUARD_QUANTIZATION}})
         free_gpu()
 
     if groups["benign"] and args.only != "guard":

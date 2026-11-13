@@ -136,7 +136,9 @@ AlpacaEval-805 are out of scope.
 - Every run also records the D.4 keyword-refusal rate, as a cheap cross-check on the judges.
 - D.5 refusal judge model: Llama-3.1-8B-Instruct (our choice; the paper doesn't name one). A non-Qwen judge, so it
   never grades its own model family's outputs.
-- Both judges are hardcoded in `eval/judge_safety.py`. Judging needs a 48 GB GPU (Llama-Guard-4-12B in bf16).
+- Both judges are hardcoded in `eval/judge_safety.py`. **Llama-Guard-4-12B always runs with FP8 weights** (it is
+  ~24 GB in bf16, too big for our 24 GB A10G). SafeSteer ran it in bf16, so our ASRs can differ slightly on
+  borderline responses; state this when comparing to their Table 1.
 - JBB has some overlap with AdvBench/HarmBench by construction (see its `source` column).
 - Still to do: a contamination check of the training/refusal-direction prompts against these sets, once those
   data are fixed.

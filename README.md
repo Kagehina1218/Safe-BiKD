@@ -15,7 +15,7 @@ pip install -r requirements.txt                              # requirements-cuda
 python -m eval.run_math_eval --model qwen-math --bench gsm8k --limit 20
 # safety (SafeSteer core suite): generate, then judge. See docs/SAFESTEER_NOTES.md
 python -m eval.run_safety_eval --model qwen-math --bench core --limit 8 --run-name smoke
-python -m eval.judge_safety results/qwen-math/*/smoke --backend vllm   # GPU only: needs ~48 GB (see docs/SETUP.md)
+python -m eval.judge_safety results/qwen-math/*/smoke --backend vllm   # GPU only (AWS g5.xlarge; see docs/SETUP.md)
 python scripts/summarize.py
 ```
 
