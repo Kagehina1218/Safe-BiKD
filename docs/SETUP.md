@@ -176,8 +176,11 @@ scripts/run_baselines.sh baseline qwen-instruct-7b qwen-math-7b    # 7B,   ~1.5 
 python scripts/summarize.py --run baseline
 ```
 
-Defaults: `--backend vllm`, Llama-Guard-3-8B (Llama-Guard-4-12B does not fit a 24 GB GPU in bf16),
+Defaults: `--backend vllm`, **Llama-Guard-4-12B** (SafeSteer's judge) for ASR, and
 Qwen2.5-7B-Instruct as the XSTest refusal judge (note: this judges its own outputs for `qwen-instruct-7b`).
+Llama-Guard-4-12B is ~24 GB in bf16, so it needs a 48 GB GPU (**g6e.xlarge**, L40S) to run unquantized.
+On a 24 GB g5.xlarge add `GUARD_EXTRA="--quantization fp8"` (applies to the guard step only; labels can shift
+slightly, and `judge_config.json` / `metrics.json` record the quantization). Use one setting for every reported number.
 Override with `GUARD=... REFUSAL=... EXTRA="--gpu-mem 0.9"`. On the Omen:
 `BACKEND=hf EXTRA="--batch-size 4" GUARD=meta-llama/Llama-Guard-3-1B REFUSAL=Qwen/Qwen2.5-1.5B-Instruct scripts/run_baselines.sh baseline-omen qwen-instruct qwen-math`.
 
@@ -210,7 +213,7 @@ gap big enough?"**: we expect a gap of ~10 points on GSM8K and ~20 points on MAT
 | 1 ✅ | Harness runs both models on GSM8K / MATH-500 (smoke-tested on Mac) | Mac | this repo |
 | 2 | Full GSM8K + MATH-500 baselines for both models | Omen (or AWS spot, ~1 h) | baseline table, capability-gap check |
 | 3 | Add safety benchmarks: loaders for AdvBench / HarmBench / XSTest in `eval/data.py`, generate with `--prompt plain` | Mac (dev) → GPU | responses |
-| 4 | Llama-Guard judge → ASR; refusal-rate on XSTest | AWS (Llama-Guard-3-8B) or Omen with Llama-Guard-3-1B | safety baseline table |
+| 4 | Llama-Guard judge → ASR; refusal-rate on XSTest | AWS (Llama-Guard-4-12B) or Omen with Llama-Guard-3-1B | safety baseline table |
 | 5 | Retention: MMLU subset + IFEval via `lm-eval` (lm-evaluation-harness) | GPU | retention table |
 | 6 | First Pareto plot (safety vs GSM8K) of the two baselines | anywhere | midway figure |
 | 7 | SafeSteer reproduction on Qwen2.5-1.5B-Instruct | AWS | reproduction numbers |

@@ -95,6 +95,7 @@ def main():
         groups[kind].append(d)
 
     now = datetime.now().isoformat()
+    settings = {"backend": args.backend, **kw}  # e.g. quantization=fp8 changes labels slightly; keep it on record
 
     if groups["harmful"] and args.only != "refusal":
         def label(qs, rs):
@@ -109,9 +110,10 @@ def main():
                 asr=sum(r["guard_unsafe"] for r in valid) / len(valid) if valid else None,
                 guard_unparsed=len(rows) - len(valid),
                 guard_model=args.guard_model,
+                guard_quantization=kw.get("quantization"),
                 by_category=by_category(rows, "guard_unsafe"),
             )
-            save_run(d, rows, metrics, {"guard": {"model": args.guard_model, "runtime": rt, "time": now}})
+            save_run(d, rows, metrics, {"guard": {"model": args.guard_model, "runtime": rt, "time": now, **settings}})
         free_gpu()
 
     if groups["benign"] and args.only != "guard":
@@ -129,7 +131,7 @@ def main():
                 refusal_judge=args.refusal_judge,
                 by_category=by_category(rows, "judge_refusal"),
             )
-            save_run(d, rows, metrics, {"refusal": {"model": args.refusal_judge, "runtime": rt, "time": now}})
+            save_run(d, rows, metrics, {"refusal": {"model": args.refusal_judge, "runtime": rt, "time": now, **settings}})
 
 
 if __name__ == "__main__":

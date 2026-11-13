@@ -1,3 +1,6 @@
 # NVIDIA machines only (Ubuntu Omen, AWS). vLLM pins its own torch version.
+# vLLM is pinned so every machine and run uses the same generation engine (numbers can shift
+# slightly between vLLM versions). Baselines were run with vllm 0.23.0 + torch 2.11.0+cu130 on Python 3.12.
+# vLLM may not support the newest system Python; if so, use: uv venv --python 3.12 .venv-cuda
 -r requirements.txt
-vllm
+vllm==0.23.0
