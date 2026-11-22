@@ -8,6 +8,8 @@ Both take a list of conversations (list of {"role","content"} dicts) and return 
 so the same function serves math, safety, and KD data generation.
 """
 
+import os
+
 import torch
 
 
@@ -62,6 +64,10 @@ def generate_vllm(
     model_path, conversations, max_new_tokens, gpu_mem=0.85, max_model_len=4096,
     enforce_eager=False, quantization=None, llm_args=None, **_,
 ):
+    # FlashInfer's top-k/top-p sampler JIT-compiles with nvcc, which images without the CUDA toolkit
+    # lack ("Could not find nvcc"). We only decode greedily (argmax), so the PyTorch sampler gives
+    # identical outputs. Set before importing vLLM so the engine subprocess inherits it.
+    os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
     from vllm import LLM, SamplingParams
 
     llm = LLM(

@@ -2,7 +2,7 @@
 torch>=2.4
 transformers>=4.45,<5
 accelerate
-peft
+peft==0.22.0  # newer PEFT (>=1.0) drops support for transformers<5, which we pin
 datasets>=3.0
 math-verify[antlr4_13_2]
 tqdm
