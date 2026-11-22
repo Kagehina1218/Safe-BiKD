@@ -26,7 +26,7 @@ class DatasetConfig:
 
 @dataclass
 class SafeSteerConfig:
-    enabled: bool = False  # smoke stub only; real runs use SafeSteer.
+    # NOTE: the old `enabled` flag was replaced by `KDConfig.mode`.
     safe_token_path: str = "data/smoke_safe_tokens.json"
     steered_teacher_path: Optional[str] = None
     voca_selection_num: int = 5
@@ -38,7 +38,10 @@ class SafeSteerConfig:
 
 @dataclass
 class KDConfig:
+    mode: str = "plain"  # "plain" (full-vocab KD, no steering) or "steered"
     output_dir: str = "checkpoints/smoke_biloc_kd"
+    param_dtype: str = "float32"
+    kl_mode: str = "partition"
     rounds: int = 1
     safety_steps_per_round: int = 1
     math_steps_per_round: int = 1

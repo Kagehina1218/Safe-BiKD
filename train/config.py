@@ -29,7 +29,7 @@ class SafeSteerConfig:
     SafeSteer reference: https://arxiv.org/abs/2606.02530
     Official code: https://github.com/Anjingkun/SafeSteer
     """
-    enabled: bool = True
+    # NOTE: the old `enabled` flag was replaced by `KDConfig.mode`.
     safe_token_path: str = "artifacts/safesteer/safe_tokens.json"
     # Optional steered teacher checkpoint. If absent, the adapter below tells the
     # user to run the official SafeSteer implementation / provide a hook factory.
@@ -43,7 +43,17 @@ class SafeSteerConfig:
 
 @dataclass
 class KDConfig:
+    # "plain":   bidirectional KD, full-vocabulary reverse KL in both directions.
+    #            Safety teacher = frozen ORIGINAL (unsteered) Instruct model.
+    #            No SafeSteer artifacts needed.
+    # "steered": SafeSteer teacher + localized reverse KL
+    #            (safety->math on S, math->instruct on V \ S).
+    #            Needs safesteer.safe_token_path and a steered teacher
+    #            (safesteer.steered_teacher_path or a hook_factory).
+    mode: str = "plain"
     output_dir: str = "checkpoints/biloc_kd"
+    param_dtype: str = "float32"   # master-weight dtype of trainable models
+    kl_mode: str = "partition"     # steered mode only: partition | renormalized | selected_only
     rounds: int = 1
     safety_steps_per_round: int = 50
     math_steps_per_round: int = 100
