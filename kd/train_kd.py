@@ -3,6 +3,7 @@
 
     python -m kd.train_kd --data data/generated/kd_math/qwen-math/train.jsonl --out outputs/qwen-instruct-tutor-r1
     python -m kd.train_kd --data ... --out outputs/kd-smoke --limit 8 --max-steps 2 --max-len 512   # Mac smoke test
+    python -m kd.train_kd --data ... --out outputs/qwen-instruct-tutor-r1 --push-to-hub <org>/qwen-instruct-tutor-r1
 
 Then evaluate the merged checkpoint exactly like a baseline:
     python -m eval.run_math_eval --model outputs/qwen-instruct-tutor-r1 --bench gsm8k --backend vllm --run-name kd-r1
@@ -29,7 +30,9 @@ import argparse
 import json
 import math
 import random
+import shlex
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -45,7 +48,11 @@ LORA_TARGETS = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", 
 
 # ---------------------------------------------------------------- data
 def load_examples(path, tok, max_len, limit=None, keep_wrong=False):
-    """Tokenize (prompt, teacher response) pairs. labels = -100 on prompt and padding tokens."""
+    """Tokenize (prompt, teacher response) pairs. labels = -100 on prompt and padding tokens.
+
+    One example = chat-formatted prompt ending in "<|im_start|>assistant\\n", then the teacher's response,
+    then <|im_end|>. Loss is taken only on the response (and <|im_end|>). See docs/KD_NOTES.md for why.
+    """
     rows = [json.loads(line) for line in open(path)]
     if not keep_wrong:
         rows = [r for r in rows if r["correct"]]
@@ -54,18 +61,28 @@ def load_examples(path, tok, max_len, limit=None, keep_wrong=False):
     end_id = tok.convert_tokens_to_ids("<|im_end|>")
     examples, too_long = [], 0
     for r in rows:
+        # add_generation_prompt=True appends "<|im_start|>assistant\n": the exact point where the model starts
+        # writing at eval time, so training and inference see the same context.
         prompt = tok.apply_chat_template(r["messages"], tokenize=False, add_generation_prompt=True)
         p_ids = tok(prompt, add_special_tokens=False)["input_ids"]
-        y_ids = tok(r["response"], add_special_tokens=False)["input_ids"] + [end_id]  # learn to stop
+        # vLLM strips the stop token from `response`; add it back so the student learns to stop after
+        # \boxed{...} instead of rambling until max_new_tokens.
+        y_ids = tok(r["response"], add_special_tokens=False)["input_ids"] + [end_id]
         if len(p_ids) + len(y_ids) > max_len:
             too_long += 1  # don't truncate: a cut-off solution would teach the student to ramble
             continue
+        # -100 = "ignore this position": both models still *read* the prompt (it's in input_ids), but neither
+        # CE nor KL is computed on it. The student is graded only on producing the answer, never on
+        # predicting the system prompt or the question (which would also drag it toward the teacher's
+        # general language behaviour, not its math skill).
         examples.append({"input_ids": p_ids + y_ids, "labels": [-100] * len(p_ids) + y_ids})
     print(f"{len(examples)} training examples ({too_long} skipped as longer than {max_len} tokens)")
     return examples
 
 
 def collate(batch, pad_id):
+    """Right-pad a list of examples into one (B, n) batch, n = longest example. Padding gets
+    attention_mask=0 and labels=-100, so it affects neither attention nor loss. See docs/KD_NOTES.md."""
     n = max(len(b["input_ids"]) for b in batch)
     ids = torch.full((len(batch), n), pad_id)
     labels = torch.full((len(batch), n), -100)
@@ -117,6 +134,65 @@ def git_commit():
         return None
 
 
+def check_hub_access(repo_id):
+    """Fail before training (not after an hour of GPU time) if we can't write to the Hub repo."""
+    from huggingface_hub import HfApi
+
+    api = HfApi()
+    try:
+        user = api.whoami()
+    except Exception as e:
+        raise SystemExit(f"--push-to-hub needs a Hugging Face login with a write token (`hf auth login` "
+                         f"or HF_TOKEN): {e}")
+    api.create_repo(repo_id, private=True, exist_ok=True)  # also checks write access to the org
+    print(f"will push to https://huggingface.co/{repo_id} as {user['name']} (private)")
+
+
+def model_card(repo_id, cfg, last):
+    """Minimal README.md so every checkpoint records how it was made (see docs/SETUP.md)."""
+    metrics = {k: last[k] for k in ("loss", "kl", "ce", "top1_agree") if k in last}
+    return f"""---
+base_model: {cfg["student_path"]}
+tags: [knowledge-distillation, math]
+---
+
+# {repo_id.split("/")[-1]}
+
+Student **{cfg["student_path"]}** distilled from teacher **{cfg["teacher_path"]}** with `kd/train_kd.py`
+(one-directional, token-level KD: alpha * T^2 * KL({cfg["kl"]}) + (1 - alpha) * CE on teacher solutions).
+{"LoRA r=" + str(cfg["lora_r"]) + ", merged into the weights." if not cfg["no_lora"] else "Full fine-tuning."}
+
+| | |
+|---|---|
+| git commit | `{cfg["git_commit"]}` |
+| data | `{cfg["data"]}` ({cfg["n_examples"]} examples) |
+| alpha / T / KL | {cfg["alpha"]} / {cfg["temperature"]} / {cfg["kl"]} |
+| lr / steps / effective batch | {cfg["lr"]} / {cfg["total_steps"]} / {cfg["micro_batch"] * cfg["grad_accum"]} |
+| final step metrics | {", ".join(f"{k}={v}" for k, v in metrics.items())} |
+
+Command:
+```bash
+{cfg["command"]}
+```
+
+Full config in `kd_config.json`, per-step log in `train_log.jsonl`.
+"""
+
+
+def push_to_hub(out, repo_id, cfg, last):
+    """Upload the saved folder. Failure is reported but never loses the run: the model is already on disk."""
+    from huggingface_hub import HfApi
+
+    (out / "README.md").write_text(model_card(repo_id, cfg, last))
+    try:
+        HfApi().upload_folder(repo_id=repo_id, folder_path=str(out),
+                              commit_message=f"train_kd.py @ {cfg['git_commit']}")
+        print(f"pushed to https://huggingface.co/{repo_id}")
+    except Exception as e:
+        print(f"upload failed ({e}); the model is saved in {out}. Retry with:\n"
+              f"  hf upload {repo_id} {out} . --private")
+
+
 def check_tokenizers(student_path, teacher_path):
     """Logit KD needs identical vocabularies: token id k must mean the same string for both models."""
     ts = AutoTokenizer.from_pretrained(student_path)
@@ -149,7 +225,11 @@ def main():
     ap.add_argument("--device", default="auto")
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--log-every", type=int, default=10)
+    ap.add_argument("--push-to-hub", default=None, metavar="ORG/NAME",
+                    help="after saving, upload --out to this private HF repo, e.g. <org>/qwen-instruct-tutor-r1")
     args = ap.parse_args()
+    if args.push_to_hub:
+        check_hub_access(args.push_to_hub)
 
     random.seed(args.seed)
     torch.manual_seed(args.seed)
@@ -195,7 +275,7 @@ def main():
             for i in range(0, len(order) - args.micro_batch + 1, args.micro_batch):
                 yield collate([examples[j] for j in order[i : i + args.micro_batch]], pad_id)
 
-    stream, t0, step = batches(), time.time(), 0
+    stream, t0, step, rec = batches(), time.time(), 0, {}
     while step < total_steps:
         acc = {}
         for _ in range(args.grad_accum):
@@ -226,10 +306,16 @@ def main():
     student.config.use_cache = True
     student.save_pretrained(out, safe_serialization=True)
     tok.save_pretrained(out)
-    json.dump({**vars(args), "lr": lr, "total_steps": total_steps, "n_examples": len(examples),
-               "student_path": student_path, "teacher_path": teacher_path, "git_commit": git_commit()},
-              open(out / "kd_config.json", "w"), indent=2)
+    log.close()
+    cfg = {**vars(args), "lr": lr, "total_steps": total_steps, "n_examples": len(examples),
+           "student_path": student_path, "teacher_path": teacher_path, "git_commit": git_commit(),
+           "command": "python -m kd.train_kd " + shlex.join(sys.argv[1:])}
+    with open(out / "kd_config.json", "w") as f:
+        json.dump(cfg, f, indent=2)
     print(f"saved student to {out}")
+
+    if args.push_to_hub:
+        push_to_hub(out, args.push_to_hub, cfg, rec)
 
 
 if __name__ == "__main__":

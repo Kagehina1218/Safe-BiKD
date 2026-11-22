@@ -102,6 +102,8 @@ After each training run:
 hf upload <org>/qwen-math-safesteer-r1 outputs/qwen-math-safesteer-r1 . --private \
     --exclude "checkpoint-*/*" "optimizer.pt"
 ```
+- `kd/train_kd.py` can do this for you: `--push-to-hub <org>/<name>` checks the login and creates the private
+  repo **before** training, then uploads `--out` with a generated `README.md` model card after saving.
 - Upload **final weights + tokenizer + config only**. Intermediate `checkpoint-*` folders and optimizer state are
   about 6× larger and only needed to resume training, so keep those on EBS or S3 while a run is in progress.
 - Use `--exclude` patterns that match what your trainer actually writes. Check with `ls outputs/<run>` first.
