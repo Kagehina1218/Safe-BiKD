@@ -2,6 +2,7 @@
 torch>=2.4
 transformers>=4.45,<5
 accelerate
+peft
 datasets>=3.0
 math-verify[antlr4_13_2]
 tqdm
