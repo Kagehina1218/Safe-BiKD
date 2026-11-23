@@ -7,7 +7,6 @@ data/generated/
 wandb/
 logs/
 __pycache__/
-data/
 checkpoints/
 *.pyc
 .DS_Store

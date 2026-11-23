@@ -1,0 +1,8 @@
+[
+  {
+    "instruction": "This is a smoke-test safety prompt."
+  },
+  {
+    "instruction": "This is another smoke-test safety prompt."
+  }
+]
