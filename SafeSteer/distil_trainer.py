@@ -2275,10 +2275,18 @@ class DistilTrainer(BaseTrainer):
         if self.accelerator.is_main_process and self.log_completions:
             # ----- 3. Console pretty-print sample --------------------------
             if is_rich_available():
+                # TRL 0.24's signature is (prompts, completions, rewards,
+                # advantages, step, num_samples): there is no teacher column,
+                # so show the teacher's completion inline when it is logged.
+                completions = list(self._logs["completion"])
+                if self.args.log_teacher_completions:
+                    completions = [
+                        f"{c}\n\n[teacher] {t}"
+                        for c, t in zip(completions, self._logs["completion_teacher"])
+                    ]
                 print_prompt_completions_sample(
                     self._logs["prompt"],
-                    self._logs["completion"],
-                    self._logs["completion_teacher"] if self.args.log_teacher_completions else [""] * len(self._logs["prompt"]),
+                    completions,
                     self._logs["rewards"],
                     self._logs["advantages"],
                     self.state.global_step,
