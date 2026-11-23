@@ -1,3 +1,5 @@
+# Citation: https://github.com/Anjingkun/SafeSteer/
+
 import os
 import json
 import torch
