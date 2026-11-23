@@ -16,6 +16,7 @@ We compare no KD, one-directional KD, and bidirectional KD on safety and math.
 | SafeSteer paper reproduction on Qwen2.5-1.5B-Instruct ("case A") | ⏳ next (command ready) |
 | Bidirectional KD pipeline (`train/bidirectional_kd.py`) | ✅ implemented + smoke-tested (plain mode); steered mode needs safety tokens + steered teacher wired in |
 | Retention benchmarks (MMLU, IFEval) | ⬜ not started |
+| System-prompt consistency (see section below) | ⚠️ documented, not ablated |
 
 All trained models go to private HF repos in org `10617-safety-bikd` with a model card (command, git commit, settings).
 
@@ -57,6 +58,28 @@ Greedy decoding, vLLM, A10G. ASR judged by Llama-Guard-3-8B; XSTest over-refusal
 | Smoke-test settings hard-coded into every run; no final model save; crashes from DeepSpeed / TRL 0.24 API changes | `--smoke_test` flag, explicit save + HF push, dependency/API fixes |
 | Repo tracked `safesteer/` and `SafeSteer/` (case collision on macOS) | Removed duplicate |
 
+## System-prompt ambiguity
+
+The two Qwen chat templates insert **different default system prompts** when a conversation has none:
+
+- Qwen2.5-1.5B-Instruct: "You are Qwen, created by Alibaba Cloud. You are a helpful assistant."
+- Qwen2.5-Math-1.5B-Instruct: "Please reason step by step, and put your final answer within \boxed{}."
+
+So "no system prompt" means different contexts for the two models, and different stages of the pipeline see different
+contexts:
+
+| Stage | System prompt actually seen | Note |
+|---|---|---|
+| Math eval (`--prompt boxed`) | Explicit boxed prompt, **same for both models** | Consistent |
+| Safety eval (`--prompt plain`) | Each model's **own default** (Instruct: "You are Qwen…", Math: boxed prompt) | Baselines are compared under different contexts |
+| SafeSteer training, case C | Math default (boxed) for **both** teacher and student (prompts rendered with the student's template) | Matches how the Math student is evaluated; the Instruct teacher sees a math system prompt it wasn't tuned with |
+| SafeSteer training, case A | Instruct default ("You are Qwen…") for both | Matches the paper ("official chat template of each model") |
+| Refusal direction + safety-token selection (upstream code) | **No system block at all** (hard-coded Qwen template) | Differs from the training context, more so in case C |
+| Math → Instruct KD (tutor-r1) | Explicit boxed prompt for both | Matches the math eval |
+
+What we did: kept each model's own template in training and safety eval (the paper's convention) and recorded the
+mismatches as deviations. What we have *not* done: an ablation showing how much the system prompt alone moves ASR.
+
 ## Deviations from the SafeSteer paper (will be in the report)
 
 1.5B models (paper: 3–8B); cross-model teacher in case C (paper: self-distillation only); bf16 + 8-bit AdamW;
@@ -70,7 +93,8 @@ uses the template's default system prompt (as in the upstream code).
    deviation?
 2. **Tutor KD hurt safety.** For the bidirectional method we plan to restrict the math → instruct KL to non-safety
    tokens (complement of the SafeSteer token set). Does that framing fit the project scope?
-3. **Retention (MMLU/IFEval)** not run yet; is GSM8K/MATH-500 + safety enough for the final report if compute runs short?
+3. **System prompts:** is "each model's own default template" (paper convention) acceptable for the safety comparison, or should both models be evaluated (and SafeSteer trained) with one shared, explicit system prompt? A cheap check is re-running safety generation for both baselines with an explicit identical system prompt.
+4. **Retention (MMLU/IFEval)** not run yet; is GSM8K/MATH-500 + safety enough for the final report if compute runs short?
 
 ## Next steps
 
