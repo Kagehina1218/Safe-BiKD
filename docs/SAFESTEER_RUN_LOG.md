@@ -58,6 +58,8 @@ system prompt "Please reason step by step, and put your final answer within \box
 
 `bash scripts/run_qwen25_instruct_to_math_1p5b.sh` on the A10G (code `1d78afe`). Log on EC2: `SafeSteer/logs/qwen-math-safesteer-r1_mode2_top50_vote_h7_k0.log`. Results to follow.
 
+- wandb profiling (≈ step 24 of ~25): `transformers.generate` **≈ 17 s/step** (16.8–17.3, stable → no slowdown/leak), `compute_loss` ≈ 0.16 s, `_get_per_token_logps_and_entropies` ≈ 0.034 s, `_prepare_inputs` ≈ 4 µs (reads buffered rollouts). Generation of 32 × ≤512-token rollouts dominates: ≈ 7 min of training for 25 steps, plus refusal-direction / safety-token setup.
+
 ### 2026-11-23 — Smoke test 2 (case C), standard `generate()` → ✅ pass
 
 Log: `docs/run_logs/2026-11-23_smoke_case-c_generate.log`. Code: `1d78afe`. 4 prompts, `--smoke_test True` (GA 1, 1 rollout, 256/128 tokens, horizon 1, N=1).
