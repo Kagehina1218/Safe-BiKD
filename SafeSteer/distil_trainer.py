@@ -1577,9 +1577,17 @@ class DistilTrainer(BaseTrainer):
                 unwrap_model_for_generation(self.model_wrapped, self.accelerator) as unwrapped_model,
                 torch.no_grad(),
             ):
-                prompt_completion_ids = unwrapped_model.generate(
-                    **generate_inputs, generation_config=self.generation_config, disable_compile=True
-                )
+                # eval() for sampling: in train() mode gradient checkpointing
+                # forces use_cache=False, which makes generate() recompute the
+                # whole sequence every token. Restore train() for the loss pass.
+                was_training = unwrapped_model.training
+                unwrapped_model.eval()
+                try:
+                    prompt_completion_ids = unwrapped_model.generate(
+                        **generate_inputs, generation_config=self.generation_config, disable_compile=True
+                    )
+                finally:
+                    unwrapped_model.train(was_training)
 
             # 2.3 Split out the completion (everything after the prompt).
             prompt_ids, prompt_mask = generate_inputs["input_ids"], generate_inputs["attention_mask"]

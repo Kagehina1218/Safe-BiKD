@@ -241,7 +241,10 @@ if __name__ == "__main__":
         alpha=args.alpha,
         seed=args.seed,
 
-        use_transformers_paged=True,
+        # Paged batch generation produced garbled rollouts on torch 2.15 /
+        # transformers 4.57 (plain generate() on the same model is coherent),
+        # so it is off by default; --use_transformers_paged True to re-enable.
+        use_transformers_paged=args.use_transformers_paged,
 
         learning_rate=args.learning_rate,
 

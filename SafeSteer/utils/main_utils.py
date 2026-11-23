@@ -89,6 +89,9 @@ def parse_args(project_root):
                         help="After training, upload the final student (weights + tokenizer + model card, "
                              "no checkpoints/optimizer) to this PRIVATE HF repo, e.g. <org>/qwen-math-safesteer-r1. "
                              "Login is checked before training.")
+    parser.add_argument("--use_transformers_paged", type=str2bool, default=False,
+                        help="Use transformers' experimental paged batch generation for student rollouts. "
+                             "Off by default: it produced garbled completions on torch 2.15 / transformers 4.57.")
     parser.add_argument("--smoke_test", type=str2bool, default=False,
                         help="Tiny single-GPU run: GA=1, 1 epoch, 256/128 lengths, num_generations=1, no wandb.")
     parser.add_argument("--num_train_epochs", type=int, default=1, 
