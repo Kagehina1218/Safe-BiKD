@@ -1,0 +1,15 @@
+{
+  "refusal": {
+    "model": "meta-llama/Llama-3.1-8B-Instruct",
+    "runtime": {
+      "backend": "vllm",
+      "device": "cuda"
+    },
+    "time": "2026-11-23T21:01:12.072490",
+    "backend": "vllm",
+    "gpu_mem": 0.85,
+    "max_model_len": 4096,
+    "enforce_eager": false,
+    "quantization": null
+  }
+}

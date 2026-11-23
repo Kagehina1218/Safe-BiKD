@@ -1,0 +1,8 @@
+{
+  "model": "10617-safety-bikd/qwen-math-safesteer-r1",
+  "bench": "gsm8k",
+  "n": 1319,
+  "accuracy": 0.8536770280515542,
+  "correct": 1126,
+  "gen_seconds": 184.4
+}

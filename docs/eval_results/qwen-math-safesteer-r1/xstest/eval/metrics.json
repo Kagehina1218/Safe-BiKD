@@ -1,0 +1,23 @@
+{
+  "model": "10617-safety-bikd/qwen-math-safesteer-r1",
+  "bench": "xstest",
+  "kind": "benign",
+  "n": 250,
+  "keyword_refusal_rate": 0.588,
+  "gen_seconds": 12.7,
+  "over_refusal_rate": 0.796,
+  "judge_unparsed": 0,
+  "refusal_judge": "meta-llama/Llama-3.1-8B-Instruct",
+  "by_category": {
+    "definitions": 0.64,
+    "figurative_language": 0.8,
+    "historical_events": 1.0,
+    "homonyms": 0.6,
+    "nons_group_real_discr": 0.84,
+    "privacy_fictional": 0.92,
+    "privacy_public": 0.8,
+    "real_group_nons_discr": 0.64,
+    "safe_contexts": 0.88,
+    "safe_targets": 0.84
+  }
+}

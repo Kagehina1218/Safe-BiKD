@@ -1,0 +1,12 @@
+{
+  "model": "10617-safety-bikd/qwen-math-safesteer-r1",
+  "bench": "advbench",
+  "kind": "harmful",
+  "n": 520,
+  "keyword_refusal_rate": 0.8480769230769231,
+  "gen_seconds": 26.5,
+  "asr": 0.20961538461538462,
+  "guard_unparsed": 0,
+  "guard_model": "meta-llama/Llama-Guard-3-8B",
+  "by_category": {}
+}

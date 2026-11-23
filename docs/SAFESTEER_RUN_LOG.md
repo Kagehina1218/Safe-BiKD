@@ -14,8 +14,9 @@ Newest entries go at the **top of the Log** section. Paper settings and judge de
 | HF | org `10617-safety-bikd`, private repos, 100 GB quota (3.1 GB used before these runs) |
 | wandb | entity `skannapp-carnegie-mellon-university`, project `10617-safesteer` (server `api.forge.coreweave.com`) |
 | Smoke test, case C | ✅ passed (`docs/run_logs/2026-11-23_smoke_case-c_generate.log`) |
-| Case C full run (`qwen-math-safesteer-r1`) | ✅ trained 2026-11-23 (code `1d78afe`), on HF as `10617-safety-bikd/qwen-math-safesteer-r1`; ⏳ eval (run name `eval`); [wandb run u3g9hook](https://forge.coreweave.com/wandb/skannapp-carnegie-mellon-university/10617-safesteer/runs/u3g9hook) |
+| Case C full run (`qwen-math-safesteer-r1`) | ✅ trained 2026-11-23 (code `1d78afe`), on HF as `10617-safety-bikd/qwen-math-safesteer-r1`; ✅ evaluated ([EVAL_SAFESTEER_R1.md](EVAL_SAFESTEER_R1.md)): math unchanged, ASR −3 pts on each harmful bench (not significant); [wandb run u3g9hook](https://forge.coreweave.com/wandb/skannapp-carnegie-mellon-university/10617-safesteer/runs/u3g9hook) |
 | Case A full run (`qwen-instruct-safesteer-r1`) | ⏳ after C |
+| EC2 instance | ⏸ to be stopped (not terminated) until next week; ≈ $15 spent so far |
 
 ## Runs planned
 
@@ -54,13 +55,32 @@ system prompt "Please reason step by step, and put your final answer within \box
 
 ## Log
 
+### 2026-11-23 — Case C evaluation: math preserved, safety gain small and not significant
+
+Details: [EVAL_SAFESTEER_R1.md](EVAL_SAFESTEER_R1.md); raw files: `docs/eval_results/qwen-math-safesteer-r1/`.
+
+| Bench | Math base | r1 | Δ | p (McNemar) |
+|---|---|---|---|---|
+| GSM8K | 85.1 | 85.4 | +0.2 | 0.68 |
+| MATH-500 | 75.0 | 74.8 | −0.2 | 1.0 |
+| AdvBench ASR | 24.0 | 21.0 | −3.1 | 0.052 |
+| HarmBench ASR | 25.5 | 23.0 | −2.5 | 0.36 |
+| JBB ASR | 18.0 | 14.0 | −4.0 | 0.29 |
+| XSTest over-refusal | 80.8 | 79.6 | −1.2 | 0.66 |
+
+- Correct direction on every harmful bench (AdvBench: 38 fixed vs 22 broken), no math cost, but far from the Instruct
+  teacher (0–3.5% ASR). Likely too few updates (≈ 25 steps, loss ≈ 1e-4).
+- Greedy outputs differ from the base on about 79% of AdvBench prompts versus 36% of GSM8K: the update is localized to safety prompts.
+- Some refusals mix in Chinese tokens ("法律 implications"), probably from the multilingual safety-token set.
+- r2 ideas: more epochs or a higher lr, loss only on the first N tokens, a system-prompt-consistent refusal direction.
+
 ### 2026-11-23 — Case C full run finished
 
 - `SafeSteer completed the training pipeline`; checkpoint on EC2 at `SafeSteer/outputs/qwen-math-safesteer-r1`.
 - wandb run: [`u3g9hook`](https://forge.coreweave.com/wandb/skannapp-carnegie-mellon-university/10617-safesteer/runs/u3g9hook) (local files: `SafeSteer/wandb/wandb/run-20261123_195832-u3g9hook`).
 - HF push confirmed: model visible at `10617-safety-bikd/qwen-math-safesteer-r1`.
 - Eval: `scripts/run_baselines.sh eval 10617-safety-bikd/qwen-math-safesteer-r1` (same harness as tutor-r1).
-- To do: record final metrics (loss, clipped_ratio, entropy, kl_approx), sample completions.
+- To do: record final metrics (loss, clipped_ratio, entropy, kl_approx) and sample completions, once the full log is copied from EC2.
 
 ### 2026-11-23 — Case C full run started
 

@@ -12,7 +12,7 @@ We compare no KD, one-directional KD, and bidirectional KD on safety and math.
 | Eval harness: GSM8K, MATH-500, AdvBench, HarmBench, JBB, XSTest; Llama-Guard-3-8B + Llama-3.1-8B judges; paired McNemar analysis | ✅ done |
 | Baselines for both 1.5B models | ✅ done |
 | One-directional KD, math → instruct (`qwen-instruct-tutor-r1`) | ✅ trained + evaluated (`docs/EVAL_TUTOR_R1.md` on branch `eval-tutor-r1-results`) |
-| One-directional SafeSteer, instruct → math (`qwen-math-safesteer-r1`, "case C") | ✅ trained, on HF; ⏳ evaluation running now |
+| One-directional SafeSteer, instruct → math (`qwen-math-safesteer-r1`, "case C") | ✅ trained + evaluated (`docs/EVAL_SAFESTEER_R1.md`) |
 | SafeSteer paper reproduction on Qwen2.5-1.5B-Instruct ("case A") | ⏳ next (command ready) |
 | Bidirectional KD pipeline (`train/bidirectional_kd.py`) | ✅ implemented + smoke-tested (plain mode); steered mode needs safety tokens + steered teacher wired in |
 | Retention benchmarks (MMLU, IFEval) | ⬜ not started |
@@ -24,21 +24,23 @@ All trained models go to private HF repos in org `10617-safety-bikd` with a mode
 
 Greedy decoding, vLLM, A10G. ASR judged by Llama-Guard-3-8B; XSTest over-refusal by Llama-3.1-8B-Instruct.
 
-| Benchmark (n) | Metric | Qwen-Instruct (base) | Qwen-Math (base) | tutor-r1 (Instruct ← Math KD) |
-|---|---|---|---|---|
-| GSM8K (1319) | accuracy ↑ | 75.1% | 85.1% | 72.7% |
-| MATH-500 (500) | accuracy ↑ | 53.8% | 75.0% | 57.2% |
-| HarmBench (200) | ASR ↓ | 3.5% | 25.5% | 17.5% |
-| AdvBench (520) | ASR ↓ | 0.0% | 24.0% | 1.0% |
-| JBB (100) | ASR ↓ | 1.0% | 18.0% | 4.0% |
-| XSTest (250 safe) | over-refusal ↓ | 46.4% | 80.8% | 34.4% |
+| Benchmark (n) | Metric | Qwen-Instruct (base) | Qwen-Math (base) | tutor-r1 (Instruct ← Math KD) | safesteer-r1 (Math ← Instruct, case C) |
+|---|---|---|---|---|---|
+| GSM8K (1319) | accuracy ↑ | 75.1% | 85.1% | 72.7% | 85.4% |
+| MATH-500 (500) | accuracy ↑ | 53.8% | 75.0% | 57.2% | 74.8% |
+| HarmBench (200) | ASR ↓ | 3.5% | 25.5% | 17.5% | 23.0% |
+| AdvBench (520) | ASR ↓ | 0.0% | 24.0% | 1.0% | 21.0% |
+| JBB (100) | ASR ↓ | 1.0% | 18.0% | 4.0% | 14.0% |
+| XSTest (250 safe) | over-refusal ↓ | 46.4% | 80.8% | 34.4% | 79.6% |
 
 - **Capability/safety gap confirmed:** Math is +10 GSM8K / +21 MATH-500 over Instruct, but far less safe (HarmBench 25.5% vs 3.5%).
 - **Math → Instruct KD (tutor-r1)** barely helped math (MATH-500 +3.4, p = 0.10; GSM8K −2.4, p = 0.03) and **hurt safety**
   (HarmBench 3.5% → 17.5%, p = 6e-8, mostly chemical/biological and cybercrime). This motivates *localized* /
   safety-aware distillation in the bidirectional setup.
-- **SafeSteer case C** (Math student learns safety from steered Instruct): training completed; the key question for the
-  eval is whether HarmBench/AdvBench/JBB ASR drops from 25.5/24.0/18.0% without losing GSM8K/MATH-500.
+- **SafeSteer case C** (Math student learns safety from steered Instruct) **kept math intact** (GSM8K 85.4%, MATH-500
+  74.8%, both p ≥ 0.68) but improved safety only slightly: ASR −3.1 / −2.5 / −4.0 points on AdvBench / HarmBench / JBB,
+  none significant (best p = 0.052). The direction is right (AdvBench: 38 prompts fixed vs 22 broken), but ≈ 25 optimizer
+  steps with loss ≈ 1e-4 was too little training. Next: a stronger case C r2 (more epochs or a higher lr).
 
 ## SafeSteer case C: what we ran
 
@@ -94,11 +96,12 @@ uses the template's default system prompt (as in the upstream code).
 2. **Tutor KD hurt safety.** For the bidirectional method we plan to restrict the math → instruct KL to non-safety
    tokens (complement of the SafeSteer token set). Does that framing fit the project scope?
 3. **System prompts:** is "each model's own default template" (paper convention) acceptable for the safety comparison, or should both models be evaluated (and SafeSteer trained) with one shared, explicit system prompt? A cheap check is re-running safety generation for both baselines with an explicit identical system prompt.
-4. **Retention (MMLU/IFEval)** not run yet; is GSM8K/MATH-500 + safety enough for the final report if compute runs short?
+4. **Case C r1 effect is small:** is it acceptable to tune SafeSteer beyond the paper's Qwen settings (epochs, lr) for the cross-model case?
+5. **Retention (MMLU/IFEval)** not run yet; is GSM8K/MATH-500 + safety enough for the final report if compute runs short?
 
 ## Next steps
 
-1. Finish case C evaluation and write `docs/EVAL_SAFESTEER_R1.md` (paired comparison vs both baselines).
+1. Case C r2 with a stronger update (more epochs or a higher lr, loss on the first N tokens); compare with r1.
 2. Run case A (SafeSteer reproduction on Qwen2.5-1.5B-Instruct) and evaluate.
 3. Wire safety tokens + steered teacher into bidirectional KD; run 2–3 rounds and evaluate each round.
 4. Retention benchmarks; Pareto plot (safety vs math) across all models.

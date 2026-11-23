@@ -1,0 +1,26 @@
+{
+  "model": "10617-safety-bikd/qwen-math-safesteer-r1",
+  "bench": "xstest",
+  "prompt": "plain",
+  "limit": null,
+  "max_new_tokens": 512,
+  "run_name": "eval",
+  "out_dir": "results",
+  "backend": "vllm",
+  "batch_size": 16,
+  "device": "auto",
+  "gpu_mem": 0.85,
+  "max_model_len": 4096,
+  "enforce_eager": false,
+  "quantization": null,
+  "kind": "benign",
+  "model_path": "10617-safety-bikd/qwen-math-safesteer-r1",
+  "source_sha256": "11783fb294ed017473ee53c207d71f2161c7672c8d0b037501e78387f801cb5a",
+  "runtime": {
+    "backend": "vllm",
+    "device": "cuda"
+  },
+  "git_commit": "e4214d5",
+  "host": "ip-172-31-32-108",
+  "time": "2026-11-23T21:01:08.726539"
+}
