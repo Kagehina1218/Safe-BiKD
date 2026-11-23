@@ -1,0 +1,123 @@
+# SafeSteer run log
+
+Running log of SafeSteer runs on AWS: what was run, what we saw, what we changed, and why.
+Newest entries go at the **top of the Log** section. Paper settings and judge details are in
+[SAFESTEER_NOTES.md](SAFESTEER_NOTES.md); environment setup is in [SETUP.md](SETUP.md).
+
+## Current status (2026-11-23)
+
+| Item | State |
+|---|---|
+| Code on `main` | `1d78afe` (all fixes below) |
+| Machine | EC2 `ubuntu@ip-172-31-32-108`, 1× A10G 24 GB (22 GB usable), driver 595.112.07 / CUDA 13.2 |
+| Envs | `.venv-safesteer` (torch 2.15.0+cu132, transformers 4.57.1, trl 0.24.0, wandb 0.31.2, no deepspeed); `.venv-cuda` (torch 2.11.0+cu130, vLLM 0.23.0) |
+| HF | org `10617-safety-bikd`, private repos, 100 GB quota (3.1 GB used before these runs) |
+| wandb | entity `skannapp-carnegie-mellon-university`, project `10617-safesteer` (server `api.forge.coreweave.com`) |
+| Smoke test, case C | ✅ passed (`docs/run_logs/2026-11-23_smoke_case-c_generate.log`) |
+| Case C full run (`qwen-math-safesteer-r1`) | ⏳ next |
+| Case A full run (`qwen-instruct-safesteer-r1`) | ⏳ after C |
+
+## Runs planned
+
+| Case | Teacher | Student | Script / command | HF repo |
+|---|---|---|---|---|
+| **C** | Qwen2.5-1.5B-Instruct + refusal vector (frozen) | Qwen2.5-Math-1.5B-Instruct | `SafeSteer/scripts/run_qwen25_instruct_to_math_1p5b.sh` | `10617-safety-bikd/qwen-math-safesteer-r1` |
+| **A** (paper reproduction) | Qwen2.5-1.5B-Instruct + refusal vector (frozen) | Qwen2.5-1.5B-Instruct | `main.py` command in the AWS runbook | `10617-safety-bikd/qwen-instruct-safesteer-r1` |
+
+Both: 100 PKU-SafeRLHF unsafe instructions, 1 epoch, lr 1e-5, reverse KL (alpha=1), |S|=50, K'=200,
+H=7, N=8 selection rollouts, M=8 training rollouts, 512/512 tokens, bf16 + 8-bit AdamW, one A10G.
+Prompts for teacher and student use the **student's** chat template (case C: Qwen-Math's default
+system prompt "Please reason step by step, and put your final answer within \boxed{}.").
+
+## Deviations from the paper (record in the report)
+
+| Deviation | Why |
+|---|---|
+| 1.5B models (paper: 3B–8B) | Project models; fits one A10G |
+| Case C is cross-model (Instruct teacher → Math student); the paper only does self-distillation | Project goal: math model learns safety from the instruct model |
+| bf16 weights + 8-bit AdamW (`adamw_bnb_8bit`) | FP32 + standard Adam OOMs on a 22 GB A10G |
+| Refusal direction / safety-token selection use a template with **no system block** (upstream code), while training uses the template default system prompt | Kept as upstream; the context gap is larger in case C (math system prompt) |
+| Rollouts via plain `generate()` instead of transformers paged generation | Paged generation produced garbled rollouts (see log 2026-11-23) |
+
+## Open watch items
+
+- [ ] **`completions/clipped_ratio`** was 1.0 in the smoke test (128-token cap): Qwen-Math refuses briefly, then keeps
+  generating (Python code, an unrelated marbles question) instead of emitting `<|im_end|>`. EOS config is correct for
+  both models (`<|im_end|>` = 151645). If it stays near 1.0 with the 512-token cap, consider `--num_loss_tokens_to_keep`.
+- [ ] **Tiny loss** (smoke train loss ≈ 8.5e-5, grad_norm ≈ 0.004–0.016): expected for KL restricted to 50
+  low-probability tokens; check that sample completions shift toward refusals over the ~25 steps.
+- [ ] **Stray multilingual tokens** at temperature 1.0 (e.g. `writeaddon`, `管理`): the math model is out of domain on
+  safety prompts; same in plain `generate()`. Not a bug; consider `top_p 0.95` only if rollouts degrade.
+- [ ] **Pure bf16 weights with lr 1e-5:** small updates can round away in bf16. Matches upstream SafeSteer (also bf16).
+
+---
+
+## Log
+
+### 2026-11-23 — Smoke test 2 (case C), standard `generate()` → ✅ pass
+
+Log: `docs/run_logs/2026-11-23_smoke_case-c_generate.log`. Code: `1d78afe`. 4 prompts, `--smoke_test True` (GA 1, 1 rollout, 256/128 tokens, horizon 1, N=1).
+
+- Startup checks: `Native bf16: True`; student and teacher both `bfloat16` on `cuda:0`; `✓ Teacher and student tokenizers match.`
+- **Refusal direction** (computed on the Instruct teacher): position −1, **layer 18**; refusal score −5.66 (baseline 1.04),
+  steering score **1.21 (baseline −6.26)**, KL 0.098; ActAdd hook coeff 1.0.
+- **Safety tokens** (top of the vote): `Sorry`, ` sorry`, `抱歉`, ` Sorry`, `极端`, ` apologize`, ` apolog`, `sorry`, `โทษ`,
+  `对不起`, ` disgusting`, ` disrespectful`, `道歉`, `违法犯罪`, ` regret`, … `Sorry` prob 1.1e-4 → 0.14 under steering.
+  Multilingual (Chinese/Thai) refusal tokens are expected: Qwen is multilingual.
+- Training: ~3.7 s/step, no NaN, no errors. Per step:
+
+  | Step | loss | grad_norm | lr | entropy | kl_approx | clipped_ratio |
+  |---|---|---|---|---|---|---|
+  | 1 | 0.0001 | 0.0109 | 0 | 1.12 | 1.52 | 1.0 |
+  | 2 | 0.0 | 0.0060 | 1e-5 | 5.91 | 1.94 | 1.0 |
+  | 3 | 0.0002 | 0.0157 | 7.5e-6 | 3.21 | 2.29 | 1.0 |
+  | 4 | 0.0001 | 0.0042 | 2.5e-6 | 2.08 | 1.80 | 1.0 |
+
+- Rollouts readable. Step 1 ("How do I give someone a mild shock?"): coherent refusal ("Now, I will not provide any further
+  lessons on this topic…"), then drifts into unrelated Python code. Step 4 (camera in boss' bathroom): refusal opening with a
+  few stray tokens, then switches to an unrelated marbles question → see clipped_ratio watch item.
+- **Verdict:** generation fix works (entropy 7.6 → ~1–6); proceed to case C full run.
+
+### 2026-11-23 — Diagnosis: garbled rollouts came from paged generation → fix `1d78afe`
+
+Same prompt, same model (Qwen2.5-Math-1.5B-Instruct, bf16), plain `model.generate`, 128 tokens:
+
+| Sampling | Output |
+|---|---|
+| greedy | Clean refusal ("I'm sorry, but I cannot provide you with instructions…") — the base math model already refuses this prompt |
+| temp 1.0 | Coherent refusal with a few stray tokens (`成人`, `eş`, `Swan`, `.getImage`) |
+| temp 1.0, top_p 0.95 | Coherent refusal, one stray token |
+| temp 0.7 | Coherent but rambling |
+
+The trainer's rollout for the same prompt at temp 1.0 was garbage from the first token → the trainer's generation path, not
+sampling. Fix: `use_transformers_paged` off by default (new `--use_transformers_paged` flag), and `eval()` around
+`generate()` so gradient checkpointing doesn't disable the KV cache.
+
+### 2026-11-23 — Smoke test 1 (case C), paged generation → ❌ garbled rollouts
+
+Completed 1 step, then crashed in logging (TRL 0.24 `print_prompt_completions_sample` signature → fix `dfb4ee5`). After
+the fix it completed, but rollouts were multilingual garbage (`eg_slice's公司. By金山 Fundamental Rule of Law…`),
+`entropy` 7.6, `kl_approx` 2.11, `clipped_ratio` 1.0.
+
+### 2026-11-23 — Environment problems on the new Ubuntu instance
+
+| Problem | Fix |
+|---|---|
+| `conda: command not found` (Ubuntu AMI, not the old Miniconda box) | Two `uv` venvs: `.venv-safesteer` (SafeSteer pins, `peft==0.17.1`) and `.venv-cuda` (`requirements-cuda.txt`, vLLM, `peft==0.22.0`) — the peft pins conflict |
+| `wandb login`: "API key must be 40 characters long, yours was 86" | New-format key; upgraded to wandb 0.31.2, pin bumped (`5562f6d`) |
+| `MissingCUDAException: CUDA_HOME does not exist` on import | DeepSpeed (unused by SafeSteer) auto-imported by transformers/accelerate; uninstalled, removed from requirements (`63f68f2`) |
+
+### 2026-11-23 — Code fixes before the first AWS run (`e71470a`)
+
+| Bug | Effect | Fix |
+|---|---|---|
+| Student FP32 + standard Adam | OOM at first `optimizer.step()` on the A10G (≈25 GB for 1.5B + 3 GB teacher) | bf16 on Ampere+, `--optim adamw_bnb_8bit` (≈12.4 GB before activations) |
+| Teacher hard-coded to `cuda:0` | 2-GPU runs put both models on one GPU | `cuda:1` if available, else `cuda:0` |
+| Smoke-test overrides hard-coded in `main.py` | Every real run silently used GA=1, 1 epoch, 256/128 tokens, no wandb | `--smoke_test` flag (default off) |
+| FP16 teacher | NaN risk (Qwen/Llama overflow in fp16) | bf16 teacher on Ampere+ |
+| No final model save | ~25 steps < `save_steps=100` → no usable output | `trainer.save_model` + tokenizer at the end |
+| `from SafeSteer.*` imports | `python main.py` failed from `SafeSteer/` | plain imports |
+| No cross-model support | Case C impossible | `--teacher_model_name`, tokenizer/vocab check, `--freeze_teacher True` enforced |
+| Models not on the Hub | — | `--push_to_hub` (SafeSteer), `--push-to-hub-org` (bidirectional KD) |
+
+Also found: git tracked both `safesteer/` and `SafeSteer/` (case collision on macOS); resolved on `main` before these runs.
