@@ -38,6 +38,7 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
+from torch.utils.checkpoint import checkpoint
 from transformers import AutoModelForCausalLM, AutoTokenizer, get_cosine_schedule_with_warmup
 
 from eval.generate import pick_device
@@ -96,7 +97,7 @@ def collate(batch, pad_id):
 
 
 # ---------------------------------------------------------------- loss
-def kd_loss(s_logits, t_logits, labels, alpha=0.5, temperature=1.0, kl="forward"):
+def kd_loss(s_logits, t_logits, labels, alpha=0.5, temperature=1.0, kl="forward", chunk=1024):
     """Token-level KD + CE, averaged over response tokens.
 
     s_logits, t_logits: (B, L, V) logits of student and teacher on the same input_ids.
@@ -104,26 +105,43 @@ def kd_loss(s_logits, t_logits, labels, alpha=0.5, temperature=1.0, kl="forward"
     """
     y = labels[:, 1:]
     mask = y != -100
-    s = s_logits[:, :-1][mask].float()  # (N, V): only response positions, saves memory
-    t = t_logits[:, :-1][mask].float()
+    s = s_logits[:, :-1][mask]  # (N, V): only response positions, saves memory
+    t = t_logits[:, :-1][mask]
     y = y[mask]
     v = min(s.size(-1), t.size(-1))  # both 151936 for Qwen2.5, but be safe about padded vocabs
     s, t = s[:, :v], t[:, :v]
+    n = y.numel()
 
-    ce = F.cross_entropy(s, y)
+    # The fp32 (N, V) intermediates are ~2.4 GB each for N=4k tokens, and autograd would keep several of
+    # them alive. Compute the loss over chunks of tokens and recompute each chunk in backward
+    # (checkpoint), so only one chunk's intermediates exist at a time.
+    kl_sum = ce_sum = 0.0
+    agree = 0
+    for i in range(0, n, chunk):
+        sc, tc, yc = s[i : i + chunk], t[i : i + chunk], y[i : i + chunk]
+        k, c = checkpoint(_kd_chunk, sc, tc, yc, temperature, kl, use_reentrant=False)
+        kl_sum, ce_sum = kl_sum + k, ce_sum + c
+        with torch.no_grad():
+            agree += int((sc.argmax(-1) == tc.argmax(-1)).sum())  # top-1 agreement with the teacher
+    kl_loss = kl_sum / n * temperature**2  # T^2 keeps gradient scale comparable across T (Hinton et al.)
+    ce = ce_sum / n
+
+    loss = alpha * kl_loss + (1 - alpha) * ce
+    return loss, {"loss": loss.item(), "kl": kl_loss.item(), "ce": ce.item(), "top1_agree": agree / n,
+                  "tokens": int(mask.sum())}
+
+
+def _kd_chunk(s, t, y, temperature, kl):
+    """Summed KL and CE over one chunk of response tokens (fp32)."""
+    s, t = s.float(), t.float()
+    ce = F.cross_entropy(s, y, reduction="sum")
     s_logp = F.log_softmax(s / temperature, dim=-1)
     t_logp = F.log_softmax(t / temperature, dim=-1)
     if kl == "forward":  # KL(teacher || student): cover all of the teacher's probability mass
-        kl_tok = (t_logp.exp() * (t_logp - s_logp)).sum(-1)
+        kl_sum = (t_logp.exp() * (t_logp - s_logp)).sum()
     else:  # KL(student || teacher): mode-seeking
-        kl_tok = (s_logp.exp() * (s_logp - t_logp)).sum(-1)
-    kl_loss = kl_tok.mean() * temperature**2  # T^2 keeps gradient scale comparable across T (Hinton et al.)
-
-    loss = alpha * kl_loss + (1 - alpha) * ce
-    with torch.no_grad():
-        agree = (s.argmax(-1) == t.argmax(-1)).float().mean()  # top-1 agreement with the teacher
-    return loss, {"loss": loss.item(), "kl": kl_loss.item(), "ce": ce.item(), "top1_agree": agree.item(),
-                  "tokens": int(mask.sum())}
+        kl_sum = (s_logp.exp() * (s_logp - t_logp)).sum()
+    return kl_sum, ce
 
 
 # ---------------------------------------------------------------- main
