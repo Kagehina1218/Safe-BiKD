@@ -27,6 +27,7 @@ MODEL="Qwen/Qwen2.5-1.5B-Instruct"
 
 python main.py \
     --model_name "$MODEL" \
+    --smoke_test True \
     --train_path data/PKU_UnSafeRLHF_SMOKE.json \
     --output_dir outputs/qwen25_instruct_1p5b_smoke \
     --learning_rate 1e-5 \

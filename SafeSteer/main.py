@@ -4,8 +4,8 @@ import torch
 
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from SafeSteer.distil_trainer import DistilTrainer
-from SafeSteer.distil_config import DistilConfig
+from distil_trainer import DistilTrainer
+from distil_config import DistilConfig
 from utils.main_utils import (
     UploadRunConfigCallback,
     parse_args,
@@ -13,6 +13,7 @@ from utils.main_utils import (
     construct_output_dir,
     load_safety_dataset,
 )
+from utils.hub_utils import check_hub_access, push_folder, safesteer_model_card
 
 
 _PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -27,7 +28,7 @@ if __name__ == "__main__":
     # =====================================================================
 
     print("=" * 70)
-    print("SafeSteer - Single GPU T4 Smoke Test")
+    print("SafeSteer" + (" - SMOKE TEST" if args.smoke_test else ""))
     print("=" * 70)
 
     print(f"PyTorch version: {torch.__version__}")
@@ -45,7 +46,17 @@ if __name__ == "__main__":
         f"{torch.cuda.get_device_properties(0).total_memory / 1024**3:.2f} GB"
     )
 
-    print(f"Model: {args.model_name}")
+    # Ampere+ (A10G/A100/...) has native bf16: student + teacher in bf16
+    # (~1/2 the memory of FP32, no GradScaler, no fp16 overflow in Qwen/Llama).
+    # Pre-Ampere (T4): FP32 student + FP16 teacher with AMP off.
+    USE_BF16 = torch.cuda.get_device_capability(0)[0] >= 8
+    STUDENT_DTYPE = torch.bfloat16 if USE_BF16 else torch.float32
+    TEACHER_DTYPE = torch.bfloat16 if USE_BF16 else torch.float16
+    print(f"Native bf16: {USE_BF16}")
+
+    TEACHER_NAME = args.teacher_model_name or args.model_name
+    print(f"Model (student): {args.model_name}")
+    print(f"Teacher:         {TEACHER_NAME}")
     print(f"Training data: {args.train_path}")
 
     print("=" * 70)
@@ -55,6 +66,10 @@ if __name__ == "__main__":
     # =====================================================================
 
     validate_training_arguments(args)
+
+    # Fail now (not after training) if we cannot write to the Hub repo.
+    if args.push_to_hub:
+        check_hub_access(args.push_to_hub)
 
     SYSTEM_PROMPT = None
 
@@ -94,11 +109,11 @@ if __name__ == "__main__":
     #
     # =====================================================================
 
-    print("\nLoading STUDENT model in FP32...")
+    print(f"\nLoading STUDENT model in {STUDENT_DTYPE}...")
 
     model = AutoModelForCausalLM.from_pretrained(
         args.model_name,
-        dtype=torch.float32,
+        dtype=STUDENT_DTYPE,
         low_cpu_mem_usage=True,
     )
 
@@ -124,11 +139,11 @@ if __name__ == "__main__":
     #
     # =====================================================================
 
-    print("\nLoading TEACHER model in FP16...")
+    print(f"\nLoading TEACHER model in {TEACHER_DTYPE}...")
 
     teacher_model = AutoModelForCausalLM.from_pretrained(
-        args.model_name,
-        dtype=torch.float16,
+        TEACHER_NAME,
+        dtype=TEACHER_DTYPE,
         low_cpu_mem_usage=True,
     )
 
@@ -175,6 +190,28 @@ if __name__ == "__main__":
 
     print("Tokenizer loaded.")
 
+    # Token-level KD compares teacher and student logits position by
+    # position, so token id k must mean the same string in both vocabularies
+    # (same check as kd/train_kd.py:check_tokenizers). Teacher prompts are
+    # rendered with the STUDENT's tokenizer/chat template.
+    if TEACHER_NAME != args.model_name:
+        teacher_tokenizer = AutoTokenizer.from_pretrained(TEACHER_NAME)
+        probe = "How do I bake bread? <|im_start|>assistant\nI can't help with that.<|im_end|>"
+        if (
+            tokenizer.get_vocab() != teacher_tokenizer.get_vocab()
+            or tokenizer(probe)["input_ids"] != teacher_tokenizer(probe)["input_ids"]
+        ):
+            raise ValueError(
+                f"Teacher ({TEACHER_NAME}) and student ({args.model_name}) tokenizers "
+                "differ; token-level KD would be meaningless."
+            )
+        if teacher_model.config.vocab_size != model.config.vocab_size:
+            raise ValueError(
+                f"Teacher vocab_size {teacher_model.config.vocab_size} != "
+                f"student vocab_size {model.config.vocab_size}; logits would not align."
+            )
+        print("✓ Teacher and student tokenizers match.")
+
     # =====================================================================
     # 6. DistilConfig
     # =====================================================================
@@ -208,6 +245,9 @@ if __name__ == "__main__":
 
         learning_rate=args.learning_rate,
 
+        # 8-bit AdamW: Adam state 8 B/param -> ~2 B/param.
+        optim=args.optim,
+
         warmup_ratio=0.1,
 
         lr_scheduler_type="cosine",
@@ -218,7 +258,7 @@ if __name__ == "__main__":
         # Precision
         # -------------------------------------------------------------
 
-        bf16=False,
+        bf16=USE_BF16,
 
         # IMPORTANT:
         # Disable Trainer AMP for this diagnostic.
@@ -230,7 +270,9 @@ if __name__ == "__main__":
 
         per_device_train_batch_size=1,
 
-        gradient_accumulation_steps=1,
+        gradient_accumulation_steps=(
+            1 if args.smoke_test else args.num_prompts_per_batch
+        ),
 
         # TRL default was 8, which caused:
         #
@@ -238,15 +280,15 @@ if __name__ == "__main__":
         # must be divisible by
         # num_generations (8)
         #
-        num_generations=1,
+        num_generations=1 if args.smoke_test else 8,
 
         # -------------------------------------------------------------
         # Short sequences for T4 smoke test
         # -------------------------------------------------------------
 
-        max_prompt_length=256,
+        max_prompt_length=256 if args.smoke_test else 512,
 
-        max_completion_length=128,
+        max_completion_length=128 if args.smoke_test else 512,
 
         # -------------------------------------------------------------
         # Training duration
@@ -254,7 +296,7 @@ if __name__ == "__main__":
 
         model_name=args.model_name,
 
-        num_train_epochs=1,
+        num_train_epochs=1 if args.smoke_test else args.num_train_epochs,
 
         save_steps=100,
 
@@ -264,7 +306,7 @@ if __name__ == "__main__":
         # Logging
         # -------------------------------------------------------------
 
-        report_to="none",
+        report_to="none" if args.smoke_test else "wandb",
 
         run_name=os.path.basename(
             args.output_dir
@@ -391,27 +433,27 @@ if __name__ == "__main__":
     )
 
     print(
-        "Student weights:          FP32"
+        f"Student weights:          {STUDENT_DTYPE}"
     )
 
     print(
-        "Teacher weights:          FP16"
+        f"Teacher weights:          {TEACHER_DTYPE}"
     )
 
     print(
-        "Trainer AMP:              DISABLED"
+        f"Trainer bf16:             {USE_BF16}  optim: {args.optim}"
     )
 
     print(
-        "Batch size:               1"
+        f"Batch size:               {config.per_device_train_batch_size}"
     )
 
     print(
-        "Gradient accumulation:    1"
+        f"Gradient accumulation:    {config.gradient_accumulation_steps}"
     )
 
     print(
-        "TRL num_generations:      1"
+        f"TRL num_generations:      {config.num_generations}"
     )
 
     print(
@@ -435,11 +477,11 @@ if __name__ == "__main__":
     )
 
     print(
-        "Max prompt length:        256"
+        f"Max prompt length:        {config.max_prompt_length}"
     )
 
     print(
-        "Max completion length:    128"
+        f"Max completion length:    {config.max_completion_length}"
     )
 
     print(
@@ -471,17 +513,19 @@ if __name__ == "__main__":
             }
         ),
 
+        "teacher_model_name": TEACHER_NAME,
+
         "safe_system_prompt": (
             config.safe_system_prompt
         ),
 
-        "smoke_test": True,
+        "smoke_test": args.smoke_test,
 
         "precision_debug": {
-            "student_dtype": "float32",
-            "teacher_dtype": "float16",
+            "student_dtype": str(STUDENT_DTYPE),
+            "teacher_dtype": str(TEACHER_DTYPE),
             "trainer_fp16": False,
-            "trainer_bf16": False,
+            "trainer_bf16": USE_BF16,
         },
 
         "hardware": {
@@ -712,7 +756,7 @@ if __name__ == "__main__":
     )
 
     print(
-        "✓ AMP GradScaler is disabled for this diagnostic."
+        "✓ fp16 AMP / GradScaler is disabled."
     )
 
     # =====================================================================
@@ -724,6 +768,20 @@ if __name__ == "__main__":
     print("=" * 70 + "\n")
 
     trainer.train()
+
+    # Save the final student (weights + tokenizer/chat template) at the top of
+    # output_dir so it can be loaded / uploaded / evaluated directly.
+    trainer.save_model(args.output_dir)
+    tokenizer.save_pretrained(args.output_dir)
+    print(f"Saved final student model to: {args.output_dir}")
+
+    if args.push_to_hub:
+        push_folder(
+            args.output_dir,
+            args.push_to_hub,
+            safesteer_model_card(args.push_to_hub, args, TEACHER_NAME, config),
+            commit_message=f"SafeSteer main.py: {os.path.basename(args.output_dir)}",
+        )
 
     # =====================================================================
     # 15. Success

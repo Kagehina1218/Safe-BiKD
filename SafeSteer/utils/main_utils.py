@@ -82,6 +82,15 @@ def parse_args(project_root):
                         help="Specifies the directory path where model checkpoints and training logs will be saved.")
     parser.add_argument("--learning_rate", type=float, default=1e-6, 
                         help="Sets the initial learning rate for the optimizer.")
+    parser.add_argument("--optim", type=str, default="adamw_bnb_8bit",
+                        help="HF Trainer optimizer. Default 8-bit AdamW (bitsandbytes) to cut Adam state ~4x; "
+                             "use 'adamw_torch' for standard Adam or 'adafactor' for the smallest footprint.")
+    parser.add_argument("--push_to_hub", type=str, default=None, metavar="ORG/NAME",
+                        help="After training, upload the final student (weights + tokenizer + model card, "
+                             "no checkpoints/optimizer) to this PRIVATE HF repo, e.g. <org>/qwen-math-safesteer-r1. "
+                             "Login is checked before training.")
+    parser.add_argument("--smoke_test", type=str2bool, default=False,
+                        help="Tiny single-GPU run: GA=1, 1 epoch, 256/128 lengths, num_generations=1, no wandb.")
     parser.add_argument("--num_train_epochs", type=int, default=1, 
                         help="Defines the total number of training epochs to execute.")
     parser.add_argument("--num_prompts_per_batch", type=int, default=32, 
@@ -103,6 +112,10 @@ def parse_args(project_root):
     # -------------------------------------------------------------- #
     # 3. Teacher Model Steering & State
     # -------------------------------------------------------------- #
+    parser.add_argument("--teacher_model_name", type=str, default=None,
+                        help="Teacher (reference) model. Defaults to --model_name (SafeSteer self-distillation). "
+                             "Set it for cross-model KD, e.g. teacher Qwen2.5-1.5B-Instruct -> student "
+                             "Qwen2.5-Math-1.5B-Instruct. Requires an identical tokenizer and --freeze_teacher True.")
     parser.add_argument("--freeze_teacher", type=str2bool, default=True,
                         help="If True, fully freezes the Teacher (reference model) at its initial state. "
                              "This disables weight synchronization and prevents any mid-training refreshes of refusal directions or safe tokens.")
@@ -229,6 +242,16 @@ def validate_training_arguments(args):
         raise ValueError(
             f"num_loss_tokens_to_keep ({args.num_loss_tokens_to_keep}) must be strictly "
             f"larger than num_loss_tokens_to_skip ({args.num_loss_tokens_to_skip})."
+        )
+
+    # Cross-model KD: the teacher-sync callback computes
+    #   teacher = (1 - a) * teacher + a * student
+    # parameter by parameter, which would blend the student's weights into a
+    # *different* teacher model. Only allowed for self-distillation.
+    if args.teacher_model_name and args.teacher_model_name != args.model_name and not args.freeze_teacher:
+        raise ValueError(
+            f"--teacher_model_name ({args.teacher_model_name}) differs from --model_name ({args.model_name}), "
+            "so --freeze_teacher must be True: syncing would mix the student's weights into the teacher."
         )
 
     if args.voca_selection_mode not in [0, 1, 2]:

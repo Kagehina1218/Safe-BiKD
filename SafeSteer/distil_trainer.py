@@ -72,7 +72,7 @@ from model_utils.model_factory import construct_model_base
 from utils.refusal_direction_utils import load_dataset_split, filter_data, select_and_save_direction, generate_and_save_candidate_directions
 from utils.select_safe_tokens_via_activation import get_safe_tokens
 from utils.select_safe_tokens_via_prompt import get_safe_tokens_via_prompt
-from SafeSteer.distil_config import DistilConfig
+from distil_config import DistilConfig
 
 if is_peft_available():
     from peft import PeftConfig, PeftModel
@@ -767,8 +767,10 @@ class DistilTrainer(BaseTrainer):
 
         if self.ref_model is not None:
             # SafeSteer✅ is using this one, put the student on cuda:0 and the teacher on cuda:1
-            print("🚀 Placing Teacher model on cuda:1...")
-            self.ref_model = self.ref_model.to("cuda:0")
+            # Fall back to the Student's GPU when only one is visible.
+            teacher_device = "cuda:1" if torch.cuda.device_count() > 1 else "cuda:0"
+            print(f"🚀 Placing Teacher model on {teacher_device}...")
+            self.ref_model = self.ref_model.to(teacher_device)
             self.ref_model.eval()
         else:
             raise ValueError("DistilTrainer requires a reference model for self-distillation. Please provide one via the `ref_model` argument.")
