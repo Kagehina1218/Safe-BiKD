@@ -14,7 +14,7 @@ Newest entries go at the **top of the Log** section. Paper settings and judge de
 | HF | org `10617-safety-bikd`, private repos, 100 GB quota (3.1 GB used before these runs) |
 | wandb | entity `skannapp-carnegie-mellon-university`, project `10617-safesteer` (server `api.forge.coreweave.com`) |
 | Smoke test, case C | ✅ passed (`docs/run_logs/2026-11-23_smoke_case-c_generate.log`) |
-| Case C full run (`qwen-math-safesteer-r1`) | ✅ training finished 2026-11-23 (code `1d78afe`); HF push to be confirmed; [wandb run u3g9hook](https://forge.coreweave.com/wandb/skannapp-carnegie-mellon-university/10617-safesteer/runs/u3g9hook) |
+| Case C full run (`qwen-math-safesteer-r1`) | ✅ trained 2026-11-23 (code `1d78afe`), on HF as `10617-safety-bikd/qwen-math-safesteer-r1`; ⏳ eval (run name `eval`); [wandb run u3g9hook](https://forge.coreweave.com/wandb/skannapp-carnegie-mellon-university/10617-safesteer/runs/u3g9hook) |
 | Case A full run (`qwen-instruct-safesteer-r1`) | ⏳ after C |
 
 ## Runs planned
@@ -58,7 +58,9 @@ system prompt "Please reason step by step, and put your final answer within \box
 
 - `SafeSteer completed the training pipeline`; checkpoint on EC2 at `SafeSteer/outputs/qwen-math-safesteer-r1`.
 - wandb run: [`u3g9hook`](https://forge.coreweave.com/wandb/skannapp-carnegie-mellon-university/10617-safesteer/runs/u3g9hook) (local files: `SafeSteer/wandb/wandb/run-20261123_195832-u3g9hook`).
-- To do: confirm HF push, record final metrics (loss, clipped_ratio, entropy, kl_approx), sample completions.
+- HF push confirmed: model visible at `10617-safety-bikd/qwen-math-safesteer-r1`.
+- Eval: `scripts/run_baselines.sh eval 10617-safety-bikd/qwen-math-safesteer-r1` (same harness as tutor-r1).
+- To do: record final metrics (loss, clipped_ratio, entropy, kl_approx), sample completions.
 
 ### 2026-11-23 — Case C full run started
 
