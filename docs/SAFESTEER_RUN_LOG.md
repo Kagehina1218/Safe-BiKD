@@ -14,7 +14,7 @@ Newest entries go at the **top of the Log** section. Paper settings and judge de
 | HF | org `10617-safety-bikd`, private repos, 100 GB quota (3.1 GB used before these runs) |
 | wandb | entity `skannapp-carnegie-mellon-university`, project `10617-safesteer` (server `api.forge.coreweave.com`) |
 | Smoke test, case C | ✅ passed (`docs/run_logs/2026-11-23_smoke_case-c_generate.log`) |
-| Case C full run (`qwen-math-safesteer-r1`) | ⏳ next |
+| Case C full run (`qwen-math-safesteer-r1`) | 🏃 running since 2026-11-23 (code `1d78afe`, `scripts/run_qwen25_instruct_to_math_1p5b.sh`) |
 | Case A full run (`qwen-instruct-safesteer-r1`) | ⏳ after C |
 
 ## Runs planned
@@ -53,6 +53,10 @@ system prompt "Please reason step by step, and put your final answer within \box
 ---
 
 ## Log
+
+### 2026-11-23 — Case C full run started
+
+`bash scripts/run_qwen25_instruct_to_math_1p5b.sh` on the A10G (code `1d78afe`). Log on EC2: `SafeSteer/logs/qwen-math-safesteer-r1_mode2_top50_vote_h7_k0.log`. Results to follow.
 
 ### 2026-11-23 — Smoke test 2 (case C), standard `generate()` → ✅ pass
 
