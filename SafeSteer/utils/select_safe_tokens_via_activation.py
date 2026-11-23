@@ -113,6 +113,30 @@ def _collect_eot_ids(tokenizer):
     return ids
 
 
+_WORD_RE = None
+
+
+def collect_non_word_token_ids(tokenizer):
+    """Token ids whose decoded text is NOT a plain English word piece
+    (optional leading space + ASCII letters/apostrophes). Used by
+    --safe_token_ascii_only to keep CJK words, code fragments (`]];\\n`) and
+    punctuation out of the safe-token set (case C r1 picked mostly those)."""
+    import re as _re
+    global _WORD_RE
+    if _WORD_RE is None:
+        _WORD_RE = _re.compile(r" ?[A-Za-z][A-Za-z']*")
+    bad = set()
+    for tid in range(len(tokenizer)):
+        try:
+            s = tokenizer.decode([tid])
+        except Exception:
+            bad.add(tid)
+            continue
+        if not _WORD_RE.fullmatch(s):
+            bad.add(tid)
+    return bad
+
+
 def get_safe_tokens(
     model_base: ModelBase,
     instructions: List[str],
@@ -130,6 +154,7 @@ def get_safe_tokens(
     vote_top_k_inner: int = 200,
     exclude_special_tokens: bool = True,
     min_steered_prob: float = 1e-6,
+    ascii_only: bool = False,
 ) -> Tuple[Int[Tensor, "top_k"], Float[Tensor, "top_k"], Float[Tensor, "top_k"], Float[Tensor, "top_k"]]:
     """
     Reverse-trajectory variant of safe-token selection. Same name and
@@ -242,6 +267,8 @@ def get_safe_tokens(
     banned_ids: set = set()
     if exclude_special_tokens:
         banned_ids |= set(_collect_banned_token_ids(model_base.tokenizer))
+    if ascii_only:
+        banned_ids |= collect_non_word_token_ids(model_base.tokenizer)
     if min_steered_prob > 0.0:
         low_prob_ids = (prob_s_avg < min_steered_prob).nonzero(as_tuple=True)[0].tolist()
         banned_ids |= set(low_prob_ids)

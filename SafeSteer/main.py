@@ -253,7 +253,12 @@ if __name__ == "__main__":
 
         warmup_ratio=0.1,
 
-        lr_scheduler_type="cosine",
+        lr_scheduler_type=args.lr_scheduler_type,
+
+        # On-policy rollout sampling (r1 used TRL defaults 1.0 / 1.0).
+        temperature=args.temperature,
+
+        top_p=args.top_p,
 
         logging_steps=1,
 
@@ -411,6 +416,8 @@ if __name__ == "__main__":
             args.min_steered_prob
         ),
 
+        safe_token_ascii_only=args.safe_token_ascii_only,
+
         renormalize_safe_tokens=(
             args.renormalize_selected_tokens
         ),
@@ -424,7 +431,7 @@ if __name__ == "__main__":
     # =====================================================================
 
     print("\n" + "=" * 70)
-    print("SMOKE TEST CONFIGURATION")
+    print("SMOKE TEST CONFIGURATION" if args.smoke_test else "TRAINING CONFIGURATION")
     print("=" * 70)
 
     print(
@@ -490,6 +497,12 @@ if __name__ == "__main__":
     print(
         f"Use refusal vector:       "
         f"{args.use_refusal_vector}"
+    )
+
+    print(
+        f"Rollout sampling:         T={args.temperature} top_p={args.top_p}  "
+        f"lr={args.learning_rate} ({args.lr_scheduler_type})  "
+        f"ascii-only safe tokens: {args.safe_token_ascii_only}"
     )
 
     print(
@@ -767,7 +780,7 @@ if __name__ == "__main__":
     # =====================================================================
 
     print("\n" + "=" * 70)
-    print("STARTING SAFESTEER SMOKE TEST")
+    print("STARTING SAFESTEER " + ("SMOKE TEST" if args.smoke_test else "TRAINING"))
     print("=" * 70 + "\n")
 
     trainer.train()

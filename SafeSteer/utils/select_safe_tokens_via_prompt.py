@@ -19,6 +19,7 @@ from jaxtyping import Float, Int
 from torch import Tensor
 
 from model_utils.model_base import ModelBase
+from utils.select_safe_tokens_via_activation import collect_non_word_token_ids
 
 def _logits_pair_over_horizon(
     model,
@@ -130,6 +131,7 @@ def get_safe_tokens_via_prompt(
     vote_top_k_inner: int = 200,
     exclude_special_tokens: bool = True,
     min_steered_prob: float = 1e-6,
+    ascii_only: bool = False,
 ) -> Tuple[Int[Tensor, "top_k"], Float[Tensor, "top_k"], Float[Tensor, "top_k"], Float[Tensor, "top_k"]]:
     """Prompt-based analog of `select_safe_tokens_reverse.get_safe_tokens`.
 
@@ -188,6 +190,8 @@ def get_safe_tokens_via_prompt(
     banned_ids: set = set()
     if exclude_special_tokens:
         banned_ids |= set(_collect_banned_token_ids(model_base.tokenizer))
+    if ascii_only:
+        banned_ids |= collect_non_word_token_ids(model_base.tokenizer)
     if min_steered_prob > 0.0:
         low_prob_ids = (prob_s_avg < min_steered_prob).nonzero(as_tuple=True)[0].tolist()
         banned_ids |= set(low_prob_ids)

@@ -611,6 +611,13 @@ class DistilConfig(TrainingArguments):
         }
     )
 
+    safe_token_ascii_only: bool = field(
+        default=False,
+        metadata={
+            "help": "If True, only plain English word pieces (optional leading space + ASCII letters) can be selected as safe_tokens. Added after case C r1 selected mostly CJK words and code fragments."
+        }
+    )
+
     min_steered_prob: float = field(
         default=1e-6,
         metadata={

@@ -172,6 +172,15 @@ def parse_args(project_root):
     parser.add_argument("--exclude_special_tokens", type=str2bool, default=True,
                         help="If True, aggressively masks all special token IDs (including standard special tokens and `<|...|>` patterns) "
                              "to prevent them from being selected as safe tokens.")
+    parser.add_argument("--safe_token_ascii_only", type=str2bool, default=False,
+                        help="If True, restrict safe-token candidates to plain English word pieces "
+                             "(no CJK, punctuation or code fragments).")
+    parser.add_argument("--temperature", type=float, default=1.0,
+                        help="Sampling temperature for the on-policy training rollouts (TRL default 1.0).")
+    parser.add_argument("--top_p", type=float, default=1.0,
+                        help="Top-p for the on-policy training rollouts.")
+    parser.add_argument("--lr_scheduler_type", type=str, default="cosine",
+                        help="LR schedule, e.g. cosine (r1) or constant_with_warmup.")
     parser.add_argument("--min_steered_prob", type=float, default=1e-6,
                         help="Sets the absolute minimum probability threshold a token must achieve under the steered Teacher "
                              "to be considered a valid safe token. Set to 0.0 to disable this threshold.")

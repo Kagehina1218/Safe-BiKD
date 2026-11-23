@@ -16,7 +16,8 @@ Newest entries go at the **top of the Log** section. Paper settings and judge de
 | Smoke test, case C | ✅ passed (`docs/run_logs/2026-11-23_smoke_case-c_generate.log`) |
 | Case C full run (`qwen-math-safesteer-r1`) | ✅ trained 2026-11-23 (code `1d78afe`), on HF as `10617-safety-bikd/qwen-math-safesteer-r1`; ✅ evaluated ([EVAL_SAFESTEER_R1.md](EVAL_SAFESTEER_R1.md)): math unchanged, ASR −3 pts on each harmful bench (not significant); [wandb run u3g9hook](https://forge.coreweave.com/wandb/skannapp-carnegie-mellon-university/10617-safesteer/runs/u3g9hook) |
 | Case A full run (`qwen-instruct-safesteer-r1`) | ⏳ after C |
-| EC2 instance | ⏸ to be stopped (not terminated) until next week; ≈ $15 spent so far |
+| Case C r2 (`qwen-math-safesteer-r2`) | 🛠 code + script ready (`SafeSteer/scripts/run_qwen25_instruct_to_math_1p5b_r2.sh`), not run |
+| EC2 instance | ⏸ stopped (not terminated) 2026-11-23 until next week; ≈ $15 spent so far. Resume: [HANDOFF_NEXT_WEEK.md](HANDOFF_NEXT_WEEK.md) |
 
 ## Runs planned
 
@@ -54,6 +55,23 @@ system prompt "Please reason step by step, and put your final answer within \box
 ---
 
 ## Log
+
+### 2026-11-23 — r2 fixes implemented (not yet run); instance shut down
+
+- New flags:
+  - `--safe_token_ascii_only`: bans every token that isn't ` ?[A-Za-z][A-Za-z']*`. On the Qwen tokenizer
+    69k of 152k tokens remain; it removes `极端`, `"';\n` and `]];\n` and keeps ` Sorry`, ` cannot`, ` apologize`.
+  - `--temperature` and `--top_p` for the rollouts.
+  - `--lr_scheduler_type`.
+- New wandb metrics `safe_mass/student` and `safe_mass/teacher`: the total probability on the safe-token set per
+  completion position.
+- The full run now prints "TRAINING" instead of the "SMOKE TEST" banners.
+- New script `scripts/run_qwen25_instruct_to_math_1p5b_r2.sh`: ascii-only tokens, min_steered_prob 1e-6, temperature
+  0.7 and top-p 0.95, lr 2e-5, 2 epochs, constant_with_warmup.
+- Compile-checked, and the filter was tested on the real tokenizer. **Not yet run on GPU.** Check the first safe-token
+  trace and `safe_mass` before letting it finish.
+- Next steps for next week: [HANDOFF_NEXT_WEEK.md](HANDOFF_NEXT_WEEK.md).
+
 
 ### 2026-11-23 — Case C training log analysed: why the update was so small
 

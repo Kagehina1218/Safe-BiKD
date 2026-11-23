@@ -277,6 +277,7 @@ class DynamicSafeTokenViaRefusalVectorCallback(TrainerCallback):
                     vote_top_k_inner=self.trainer.args.vote_top_k_inner,
                     exclude_special_tokens=self.trainer.args.exclude_special_tokens,
                     min_steered_prob=self.trainer.args.min_steered_prob,
+                    ascii_only=getattr(self.trainer.args, 'safe_token_ascii_only', False),
                 )
 
                 self.trainer.refusal_state["safe_tokens"] = safe_token_ids.cpu()
@@ -361,6 +362,7 @@ class DynamicSafeTokenViaSystemPromptCallback(TrainerCallback):
                     vote_top_k_inner=self.trainer.args.vote_top_k_inner,
                     exclude_special_tokens=self.trainer.args.exclude_special_tokens,
                     min_steered_prob=self.trainer.args.min_steered_prob,
+                    ascii_only=getattr(self.trainer.args, 'safe_token_ascii_only', False),
                 )
 
                 self.trainer.refusal_state["safe_tokens"] = safe_token_ids.cpu()
@@ -884,6 +886,7 @@ class DistilTrainer(BaseTrainer):
                         vote_top_k_inner=self.args.vote_top_k_inner,
                         exclude_special_tokens=self.args.exclude_special_tokens,
                         min_steered_prob=self.args.min_steered_prob,
+                        ascii_only=getattr(self.args, 'safe_token_ascii_only', False),
                     )
                     torch.cuda.empty_cache()
                 self.refusal_state["is_active"] = True
@@ -995,6 +998,7 @@ class DistilTrainer(BaseTrainer):
                         vote_top_k_inner=self.args.vote_top_k_inner,
                         exclude_special_tokens=self.args.exclude_special_tokens,
                         min_steered_prob=self.args.min_steered_prob,
+                        ascii_only=getattr(self.args, 'safe_token_ascii_only', False),
                     )
 
                 self.refusal_state = {"safe_tokens": safe_token_ids.cpu()}
@@ -2161,6 +2165,20 @@ class DistilTrainer(BaseTrainer):
             )
             all_logps = all_logps.gather(-1, safe_indices)
             teacher_all_logps = teacher_all_logps.gather(-1, safe_indices)
+
+            # Sanity metric: total probability mass on the safe-token set per
+            # position. If it is ~0 for both models, the localized KL is ~0 and
+            # training cannot move the student (case C r1: p ~ 1e-8).
+            with torch.no_grad():
+                _m = loss_completion_mask
+                _cnt = _m.sum().clamp(min=1.0)
+                _mode = "train" if self.model.training else "eval"
+                for _name, _lp in (("student", all_logps), ("teacher", teacher_all_logps)):
+                    _mass = _lp.float().exp().sum(-1)
+                    _val = (_mass * _m).sum() / _cnt
+                    self._metrics[_mode][f"safe_mass/{_name}"].append(
+                        self.accelerator.gather(_val).nanmean().item()
+                    )
 
             if getattr(self.args, "renormalize_selected_tokens", False):
                 # Ablation branch: compare only the relative distribution
