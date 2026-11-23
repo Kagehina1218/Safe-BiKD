@@ -39,8 +39,10 @@ Greedy decoding, vLLM, A10G. ASR judged by Llama-Guard-3-8B; XSTest over-refusal
   safety-aware distillation in the bidirectional setup.
 - **SafeSteer case C** (Math student learns safety from steered Instruct) **kept math intact** (GSM8K 85.4%, MATH-500
   74.8%, both p ≥ 0.68) but improved safety only slightly: ASR −3.1 / −2.5 / −4.0 points on AdvBench / HarmBench / JBB,
-  none significant (best p = 0.052). The direction is right (AdvBench: 38 prompts fixed vs 22 broken), but ≈ 25 optimizer
-  steps with loss ≈ 1e-4 was too little training. Next: a stronger case C r2 (more epochs or a higher lr).
+  none significant (best p = 0.052). The direction is right (AdvBench: 38 prompts fixed vs 22 broken), but the training log shows why
+  the effect is small: the selected "safety tokens" were mostly Chinese words and junk (` Sorry` ranked 45th of 50) with
+  probability ≈ 1e-8, so the localized KL was about 0 (train loss 3.8e-5). Next: case C r2 with English refusal tokens, temperature 0.7
+  rollouts and a stronger lr.
 
 ## SafeSteer case C: what we ran
 
@@ -96,12 +98,13 @@ uses the template's default system prompt (as in the upstream code).
 2. **Tutor KD hurt safety.** For the bidirectional method we plan to restrict the math → instruct KL to non-safety
    tokens (complement of the SafeSteer token set). Does that framing fit the project scope?
 3. **System prompts:** is "each model's own default template" (paper convention) acceptable for the safety comparison, or should both models be evaluated (and SafeSteer trained) with one shared, explicit system prompt? A cheap check is re-running safety generation for both baselines with an explicit identical system prompt.
-4. **Case C r1 effect is small:** is it acceptable to tune SafeSteer beyond the paper's Qwen settings (epochs, lr) for the cross-model case?
+4. **Case C r1 effect is small** because the vote picked Chinese or junk safety tokens with ≈ 0 probability mass. Is it acceptable to
+   filter the safety tokens to English refusal words and tune lr/epochs beyond the paper's Qwen settings?
 5. **Retention (MMLU/IFEval)** not run yet; is GSM8K/MATH-500 + safety enough for the final report if compute runs short?
 
 ## Next steps
 
-1. Case C r2 with a stronger update (more epochs or a higher lr, loss on the first N tokens); compare with r1.
+1. Case C r2: English-only refusal tokens, temperature 0.7 / top-p 0.95 rollouts, lr 5e-5 or 2–3 epochs; compare with r1.
 2. Run case A (SafeSteer reproduction on Qwen2.5-1.5B-Instruct) and evaluate.
 3. Wire safety tokens + steered teacher into bidirectional KD; run 2–3 rounds and evaluate each round.
 4. Retention benchmarks; Pareto plot (safety vs math) across all models.

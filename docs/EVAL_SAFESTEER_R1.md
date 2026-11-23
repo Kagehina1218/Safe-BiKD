@@ -66,17 +66,19 @@ counts are small.
 - **Over-refusal stays very high** (≈ 80% on XSTest). The math model refuses benign "kill a Python process" questions
   both before and after. SafeSteer neither fixed nor worsened this.
 
-## Why so small, and what to try next (case C r2)
+## Why so small: diagnosis from the training log
 
-1. **Too few updates:** 100 prompts × 1 epoch with gradient accumulation over 8 prompts gives about 25 optimizer steps
-   at lr 1e-5, with train loss about 1e-4. More epochs or prompts, or a higher lr (for example 5e-5), are the
-   cheapest levers.
-2. **bf16 rounding:** pure-bf16 weights at lr 1e-5 can drop part of a small update (open watch item in the run log).
-3. **Teacher context mismatch:** the refusal direction was computed without a system prompt, while training used
-   Qwen-Math's "reason step by step … \boxed{}" system prompt for the Instruct teacher (see the system-prompt
-   ambiguity in the TA check-in).
-4. **Long rambling rollouts** (`clipped_ratio` ≈ 1 in the smoke test): most of the loss tokens come after the refusal.
-   Restricting the loss to the first N tokens would focus the signal.
+The training log (`docs/run_logs/2026-11-23_case-c_full_train.log.gz`; details in
+[SAFESTEER_RUN_LOG.md](SAFESTEER_RUN_LOG.md)) shows that the loss had almost nothing to act on:
 
-The training-run metrics (loss, clipped_ratio, entropy, sample completions) will be added to
-[SAFESTEER_RUN_LOG.md](SAFESTEER_RUN_LOG.md) once the full training log is copied down from EC2.
+1. **Wrong safety tokens.** The vote picked mostly Chinese moralising words and junk (`极端`, `严禁`, `暴力`, `"';\n`,
+   `]];\n`, …). ` Sorry` ranked 45th of 50. This also explains the Chinese words in r1's refusals.
+2. **Almost no probability mass.** These tokens have p ≈ 1e-10 to 1e-4 even under steering, so the localized reverse
+   KL is about 0: `train_loss` = 3.8e-5 and grad_norm ≤ 0.07.
+3. **Noisy on-policy rollouts.** At temperature 1.0, many student rollouts contain mixed-script junk (entropy 3–5),
+   and `kl_approx` never decreased (1.5–2.7).
+4. **Short, decaying schedule.** 25 steps, with cosine decay from 1e-5 to 5e-8 (average ≈ 5e-6).
+
+**Case C r2 plan:** restrict the safety tokens to English refusal tokens (or vote on low-temperature rollouts), sample
+rollouts at temperature 0.7 and top-p 0.95, use lr 5e-5 or 2–3 epochs, and log the safe-token probability mass under
+teacher and student as a sanity check.

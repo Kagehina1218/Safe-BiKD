@@ -55,6 +55,39 @@ system prompt "Please reason step by step, and put your final answer within \box
 
 ## Log
 
+### 2026-11-23 — Case C training log analysed: why the update was so small
+
+Files: `docs/run_logs/2026-11-23_case-c_full_train.log.gz` (full stdout, 5 MB uncompressed), `docs/run_logs/wandb_u3g9hook/`
+(wandb summary and config), eval stdout in `docs/run_logs/2026-11-23_eval_*.log`.
+
+- **Run:** 25 optimizer steps in 769 s (≈ 29 s/step), `train_loss` = **3.8e-5**, grad_norm 0.002–0.07. The lr warms up
+  over 3 steps and then cosine-decays to 5e-8, so the effective average lr is ≈ 5e-6.
+- **Safety-token set is the main problem.** Unlike the smoke test (where `Sorry` ranked first), the full run's vote over
+  N = 8 rollouts picked mostly **Chinese moralising words** and junk tokens:
+  `极端, ocide, 严禁, 暴力, 劝, 法律法规, Again, 报警, 欺骗, extremism, 非法, 坚决, "';\n, unethical, ]];\n, …`;
+  ` Sorry` ranks only **45th of 50**.
+- **The tokens carry almost no probability mass.** Even under steering they are rare: p_baseline ≈ 1e-10 to 1e-7,
+  p_steered ≈ 1e-8 to 3e-4. A KL restricted to tokens with about 1e-6 total mass gives a loss ≈ 0, which explains the
+  tiny loss and grad norm, and the small eval effect.
+- **This also explains the Chinese words** in r1's refusals ("法律 implications"): the only signal pushed up Chinese
+  refusal tokens.
+- **Rollouts at temperature 1.0 are noisy:** about 26% of logged completion lines contain CJK text and about 11% other
+  scripts (Cyrillic, Arabic, Thai, Korean, Japanese), with junk like `etiquFACT EuroreckDistance`. Entropy is 3.2–5.2
+  per token. The student is learning from partly degenerate on-policy samples.
+- **Better than the smoke test:** `clipped_ratio` was 0.13–0.53 (smoke: 1.0) and mean completion length 200–350
+  tokens, so many rollouts do end.
+- `kl_approx` stays at 1.5–2.7 with no downward trend, so the student did not move toward the teacher overall.
+- Cosmetic: the full run still prints the "STARTING SAFESTEER SMOKE TEST" banner.
+
+**Fixes to try in r2 (in order):**
+1. Choose safety tokens from **English refusal tokens**, or filter them to ASCII or a refusal list (Sorry, cannot,
+   apologize, unable, …). Alternatively, compute the vote with the student's own greedy or low-temperature rollouts.
+2. Sample rollouts with `temperature 0.7` and `top_p 0.95` (plain generate showed coherent text at 0.7).
+3. Use a stronger update: lr 5e-5 or 2–3 epochs, and a constant schedule after warmup.
+4. Report the safe-token mass under teacher and student as a sanity metric. If it is below 1e-3, the loss cannot do
+   anything.
+
+
 ### 2026-11-23 — Case C evaluation: math preserved, safety gain small and not significant
 
 Details: [EVAL_SAFESTEER_R1.md](EVAL_SAFESTEER_R1.md); raw files: `docs/eval_results/qwen-math-safesteer-r1/`.
@@ -80,7 +113,7 @@ Details: [EVAL_SAFESTEER_R1.md](EVAL_SAFESTEER_R1.md); raw files: `docs/eval_res
 - wandb run: [`u3g9hook`](https://forge.coreweave.com/wandb/skannapp-carnegie-mellon-university/10617-safesteer/runs/u3g9hook) (local files: `SafeSteer/wandb/wandb/run-20261123_195832-u3g9hook`).
 - HF push confirmed: model visible at `10617-safety-bikd/qwen-math-safesteer-r1`.
 - Eval: `scripts/run_baselines.sh eval 10617-safety-bikd/qwen-math-safesteer-r1` (same harness as tutor-r1).
-- To do: record final metrics (loss, clipped_ratio, entropy, kl_approx) and sample completions, once the full log is copied from EC2.
+- Final metrics analysed in the entry above (training log analysed).
 
 ### 2026-11-23 — Case C full run started
 

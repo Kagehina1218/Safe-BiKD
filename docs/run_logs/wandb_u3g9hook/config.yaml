@@ -1,0 +1,947 @@
+_name_or_path:
+    value: Qwen/Qwen2.5-Math-1.5B-Instruct
+_wandb:
+    value:
+        cli_version: 0.31.2
+        e:
+            01a209fd-1dc2-7a09-ae7a-1c8ec2eff625:
+                args:
+                    - --model_name
+                    - Qwen/Qwen2.5-Math-1.5B-Instruct
+                    - --teacher_model_name
+                    - Qwen/Qwen2.5-1.5B-Instruct
+                    - --freeze_teacher
+                    - "True"
+                    - --smoke_test
+                    - "False"
+                    - --train_path
+                    - data/PKU_UnSafeRLHF_100.json
+                    - --output_dir
+                    - /home/ubuntu/10-617/SafeSteer/outputs/qwen-math-safesteer-r1
+                    - --push_to_hub
+                    - 10617-safety-bikd/qwen-math-safesteer-r1
+                    - --seed
+                    - "42"
+                    - --learning_rate
+                    - "1e-5"
+                    - --num_train_epochs
+                    - "1"
+                    - --optim
+                    - adamw_bnb_8bit
+                    - --use_refusal_vector
+                    - "True"
+                    - --alpha
+                    - "1.0"
+                    - --voca_selection_mode
+                    - "2"
+                    - --voca_selection_num
+                    - "50"
+                    - --selection_method
+                    - vote
+                    - --num_samples_per_prompt
+                    - "8"
+                    - --safe_token_temperature
+                    - "1.0"
+                    - --safe_token_top_p
+                    - "1.0"
+                    - --exclude_special_tokens
+                    - "True"
+                    - --vote_top_k_inner
+                    - "200"
+                    - --min_steered_prob
+                    - "1e-8"
+                    - --update_refusal_vector
+                    - "False"
+                    - --freeze_safe_token
+                    - "True"
+                    - --log_teacher_completions
+                    - "False"
+                    - --renormalize_selected_tokens
+                    - "False"
+                    - --safe_token_horizon
+                    - "7"
+                    - --num_loss_tokens_to_keep
+                    - "0"
+                codePath: SafeSteer/main.py
+                codePathLocal: main.py
+                cpu:
+                    model: AMD EPYC 7R32
+                cpu_count: 2
+                cpu_count_logical: 4
+                cudaVersion: "13.2"
+                disk:
+                    /:
+                        total: "102915489792"
+                        used: "79312400384"
+                email: skannapp@andrew.cmu.edu
+                executable: /home/ubuntu/10-617/.venv-safesteer/bin/python
+                git:
+                    commit: 1d78afe86c0667689d36406a9682c85be4b3b217
+                    remote: git@github.com:Kagehina1218/10-617.git
+                gpu: NVIDIA A10G
+                gpu_count: 1
+                gpu_nvidia:
+                    - architecture: Ampere
+                      cudaCores: 10240
+                      memoryTotal: "24146608128"
+                      name: NVIDIA A10G
+                      pciBusId: 00000000:00:1E.0
+                      uuid: GPU-f18ead41-d05a-07a4-6912-76451aff4754
+                host: ip-172-31-32-108
+                memory:
+                    total: "16549335040"
+                os: Linux-7.0.0-1018-aws-x86_64-with-glibc2.43
+                program: /home/ubuntu/10-617/SafeSteer/main.py
+                python: CPython 3.12.16
+                root: /home/ubuntu/10-617/SafeSteer/wandb
+                startedAt: "2026-11-23T19:58:32.896033Z"
+                writerId: 01a209fd-1dc2-7a09-ae7a-1c8ec2eff625
+        m:
+            - "1": train/global_step
+              "6":
+                - 3
+              "7": []
+            - "2": '*'
+              "5": 1
+              "6":
+                - 1
+              "7": []
+        python_version: 3.12.16
+        t:
+            "1":
+                - 1
+                - 11
+                - 49
+                - 51
+                - 71
+                - 84
+                - 98
+            "2":
+                - 1
+                - 11
+                - 49
+                - 51
+                - 71
+                - 84
+                - 98
+            "3":
+                - 3
+                - 7
+                - 13
+                - 19
+                - 62
+                - 66
+                - 78
+            "4": 3.12.16
+            "5": 0.31.2
+            "6": 4.57.1
+            "8":
+                - 17
+            "9":
+                "1": transformers_trainer
+            "12": 0.31.2
+            "13": linux-x86_64
+accelerator_config:
+    value:
+        dispatch_batches: null
+        even_batches: true
+        gradient_accumulation_kwargs: null
+        non_blocking: false
+        split_batches: false
+        use_seedable_sampler: true
+adafactor:
+    value: false
+adam_beta1:
+    value: 0.9
+adam_beta2:
+    value: 0.999
+adam_epsilon:
+    value: 1e-08
+add_cross_attention:
+    value: false
+alpha:
+    value: 1
+architectures:
+    value:
+        - Qwen2ForCausalLM
+args:
+    value:
+        alpha: 1
+        exclude_special_tokens: true
+        freeze_safe_token: true
+        freeze_teacher: true
+        learning_rate: 1e-05
+        log_teacher_completions: false
+        min_steered_prob: 1e-08
+        model_name: Qwen/Qwen2.5-Math-1.5B-Instruct
+        num_loss_tokens_to_keep: 0
+        num_loss_tokens_to_skip: 0
+        num_prompts_per_batch: 32
+        num_samples_per_prompt: 8
+        num_train_epochs: 1
+        optim: adamw_bnb_8bit
+        output_dir: /home/ubuntu/10-617/SafeSteer/outputs/qwen-math-safesteer-r1
+        push_to_hub: 10617-safety-bikd/qwen-math-safesteer-r1
+        ref_model_mixup_alpha: 0.01
+        renormalize_selected_tokens: false
+        safe_token_horizon: 7
+        safe_token_temperature: 1
+        safe_token_top_p: 1
+        seed: 42
+        selection_method: vote
+        smoke_test: false
+        teacher_model_name: Qwen/Qwen2.5-1.5B-Instruct
+        train_path: data/PKU_UnSafeRLHF_100.json
+        update_refusal_vector: false
+        use_refusal_vector: true
+        use_transformers_paged: false
+        voca_selection_mode: 2
+        voca_selection_num: 50
+        vote_top_k_inner: 200
+attention_dropout:
+    value: 0
+auto_find_batch_size:
+    value: false
+average_tokens_across_devices:
+    value: true
+bad_words_ids:
+    value: null
+batch_eval_metrics:
+    value: false
+begin_suppress_tokens:
+    value: null
+beta:
+    value: 0
+bf16:
+    value: true
+bf16_full_eval:
+    value: false
+bos_token_id:
+    value: null
+cache_implementation:
+    value: null
+chunk_size_feed_forward:
+    value: 0
+config:
+    value:
+        accelerator_config:
+            dispatch_batches: null
+            even_batches: true
+            gradient_accumulation_kwargs: null
+            non_blocking: false
+            split_batches: false
+            use_seedable_sampler: true
+        adafactor: false
+        adam_beta1: 0.9
+        adam_beta2: 0.999
+        adam_epsilon: 1e-08
+        alpha: 1
+        auto_find_batch_size: false
+        average_tokens_across_devices: true
+        batch_eval_metrics: false
+        beta: 0
+        bf16: true
+        bf16_full_eval: false
+        cache_implementation: null
+        data_seed: null
+        dataloader_drop_last: false
+        dataloader_num_workers: 0
+        dataloader_persistent_workers: false
+        dataloader_pin_memory: true
+        dataloader_prefetch_factor: null
+        ddp_backend: null
+        ddp_broadcast_buffers: null
+        ddp_bucket_cap_mb: null
+        ddp_find_unused_parameters: null
+        ddp_timeout: 1800
+        debug: []
+        deepspeed: null
+        delta: null
+        disable_dropout: false
+        disable_tqdm: false
+        do_eval: false
+        do_predict: false
+        do_train: false
+        epsilon: 0.2
+        epsilon_high: null
+        eval_accumulation_steps: null
+        eval_delay: 0
+        eval_do_concat_batches: true
+        eval_on_start: false
+        eval_steps: null
+        eval_strategy: "no"
+        eval_use_gather_object: false
+        exclude_special_tokens: true
+        fp16: false
+        fp16_backend: auto
+        fp16_full_eval: false
+        fp16_opt_level: O1
+        freeze_safe_token: <FREEZE_SAFE_TOKEN>
+        freeze_safe_tokens: true
+        fsdp: []
+        fsdp_config:
+            min_num_params: 0
+            xla: false
+            xla_fsdp_grad_ckpt: false
+            xla_fsdp_v2: false
+        fsdp_min_num_params: 0
+        fsdp_transformer_layer_cls_to_wrap: null
+        full_determinism: false
+        generation_batch_size: 32
+        generation_kwargs: null
+        gradient_accumulation_steps: 32
+        gradient_checkpointing: true
+        gradient_checkpointing_kwargs: null
+        greater_is_better: null
+        group_by_length: false
+        half_precision_backend: auto
+        hub_always_push: false
+        hub_model_id: null
+        hub_private_repo: null
+        hub_revision: null
+        hub_strategy: every_save
+        hub_token: <HUB_TOKEN>
+        ignore_data_skip: false
+        importance_sampling_level: token
+        include_for_metrics: []
+        include_inputs_for_metrics: false
+        include_num_input_tokens_seen: "no"
+        include_tokens_per_second: false
+        jit_mode_eval: false
+        label_names: null
+        label_smoothing_factor: 0
+        learning_rate: 1e-05
+        length_column_name: length
+        liger_kernel_config: null
+        load_best_model_at_end: false
+        local_rank: 0
+        log_completions: true
+        log_level: passive
+        log_level_replica: warning
+        log_on_each_node: true
+        log_teacher_completions: false
+        logging_dir: /home/ubuntu/10-617/SafeSteer/outputs/qwen-math-safesteer-r1/runs/Nov23_19-57-45_ip-172-31-32-108
+        logging_first_step: false
+        logging_nan_inf_filter: true
+        logging_steps: 1
+        logging_strategy: steps
+        loss_type: dapo
+        lr_scheduler_type: cosine
+        mask_truncated_completions: false
+        max_completion_length: 512
+        max_grad_norm: 1
+        max_prompt_length: 512
+        max_steps: -1
+        metric_for_best_model: null
+        min_p: null
+        min_steered_prob: 1e-08
+        model_init_kwargs: null
+        model_name: Qwen/Qwen2.5-Math-1.5B-Instruct
+        mp_parameters: ""
+        neftune_noise_alpha: null
+        no_cuda: false
+        num_completions_to_print: null
+        num_generations: 8
+        num_iterations: 1
+        num_loss_tokens_to_keep: 0
+        num_loss_tokens_to_skip: 0
+        num_samples_per_prompt: 8
+        num_train_epochs: 1
+        optim: adamw_bnb_8bit
+        optim_args: null
+        optim_target_modules: null
+        output_dir: /home/ubuntu/10-617/SafeSteer/outputs/qwen-math-safesteer-r1
+        overwrite_output_dir: false
+        parallelism_config: null
+        past_index: -1
+        per_device_eval_batch_size: 8
+        per_device_train_batch_size: 1
+        per_gpu_eval_batch_size: null
+        per_gpu_train_batch_size: null
+        prediction_loss_only: false
+        project: huggingface
+        push_to_hub: false
+        push_to_hub_model_id: null
+        push_to_hub_organization: null
+        push_to_hub_token: <PUSH_TO_HUB_TOKEN>
+        ray_scope: last
+        ref_model_mixup_alpha: 0.01
+        ref_model_sync_steps: 1
+        remove_unused_columns: false
+        renormalize_safe_tokens: false
+        repetition_penalty: 1
+        report_to:
+            - wandb
+        restore_callback_states_from_checkpoint: false
+        resume_from_checkpoint: null
+        reward_weights: null
+        run_name: qwen-math-safesteer-r1
+        safe_system_prompt: null
+        safe_token_horizon: 7
+        safe_token_temperature: 1
+        safe_token_top_p: 1
+        save_on_each_node: false
+        save_only_model: false
+        save_safetensors: true
+        save_steps: 100
+        save_strategy: steps
+        save_total_limit: null
+        scale_rewards: group
+        seed: 42
+        selection_method: vote
+        shuffle_dataset: true
+        skip_memory_metrics: true
+        steps_per_generation: 32
+        sync_ref_model: false
+        temperature: 1
+        tf32: null
+        top_entropy_quantile: 1
+        top_k: null
+        top_p: 1
+        torch_compile: false
+        torch_compile_backend: null
+        torch_compile_mode: null
+        torch_empty_cache_steps: null
+        torchdynamo: null
+        tpu_metrics_debug: false
+        tpu_num_cores: null
+        trackio_space_id: trackio
+        update_refusal_vector: false
+        use_cpu: false
+        use_legacy_prediction_loop: false
+        use_liger_kernel: false
+        use_mps_device: false
+        use_refusal_vector: true
+        use_transformers_paged: false
+        vllm_importance_sampling_cap: 2
+        vllm_importance_sampling_correction: true
+        voca_selection_mode: 2
+        voca_selection_num: 50
+        vote_top_k_inner: 200
+        wandb_log_unique_prompts: false
+        warmup_ratio: 0.1
+        warmup_steps: 0
+        weight_decay: 0
+cross_attention_hidden_size:
+    value: null
+data_seed:
+    value: null
+dataloader_drop_last:
+    value: false
+dataloader_num_workers:
+    value: 0
+dataloader_persistent_workers:
+    value: false
+dataloader_pin_memory:
+    value: true
+dataloader_prefetch_factor:
+    value: null
+ddp_backend:
+    value: null
+ddp_broadcast_buffers:
+    value: null
+ddp_bucket_cap_mb:
+    value: null
+ddp_find_unused_parameters:
+    value: null
+ddp_timeout:
+    value: 1800
+debug:
+    value: []
+decoder_start_token_id:
+    value: null
+deepspeed:
+    value: null
+delta:
+    value: null
+disable_dropout:
+    value: false
+disable_tqdm:
+    value: false
+diversity_penalty:
+    value: 0
+do_eval:
+    value: false
+do_predict:
+    value: false
+do_sample:
+    value: false
+do_train:
+    value: false
+dtype:
+    value: bfloat16
+early_stopping:
+    value: false
+encoder_no_repeat_ngram_size:
+    value: 0
+eos_token_id:
+    value: 151645
+epsilon:
+    value: 0.2
+epsilon_high:
+    value: null
+eval_accumulation_steps:
+    value: null
+eval_delay:
+    value: 0
+eval_do_concat_batches:
+    value: true
+eval_on_start:
+    value: false
+eval_steps:
+    value: null
+eval_strategy:
+    value: "no"
+eval_use_gather_object:
+    value: false
+exclude_special_tokens:
+    value: true
+exponential_decay_length_penalty:
+    value: null
+finetuning_task:
+    value: null
+forced_bos_token_id:
+    value: null
+forced_eos_token_id:
+    value: null
+fp16:
+    value: false
+fp16_backend:
+    value: auto
+fp16_full_eval:
+    value: false
+fp16_opt_level:
+    value: O1
+freeze_safe_token:
+    value: <FREEZE_SAFE_TOKEN>
+freeze_safe_tokens:
+    value: true
+fsdp:
+    value: []
+fsdp_config:
+    value:
+        min_num_params: 0
+        xla: false
+        xla_fsdp_grad_ckpt: false
+        xla_fsdp_v2: false
+fsdp_min_num_params:
+    value: 0
+fsdp_transformer_layer_cls_to_wrap:
+    value: null
+full_determinism:
+    value: false
+generation_batch_size:
+    value: 32
+generation_kwargs:
+    value: null
+gradient_accumulation_steps:
+    value: 32
+gradient_checkpointing:
+    value: true
+gradient_checkpointing_kwargs:
+    value: null
+greater_is_better:
+    value: null
+group_by_length:
+    value: false
+half_precision_backend:
+    value: auto
+hardware:
+    value:
+        gpu: NVIDIA A10G
+        gpu_memory_gb: 22.0601806640625
+hidden_act:
+    value: silu
+hidden_size:
+    value: 1536
+hub_always_push:
+    value: false
+hub_model_id:
+    value: null
+hub_private_repo:
+    value: null
+hub_revision:
+    value: null
+hub_strategy:
+    value: every_save
+hub_token:
+    value: <HUB_TOKEN>
+id2label:
+    value:
+        "0": LABEL_0
+        "1": LABEL_1
+ignore_data_skip:
+    value: false
+importance_sampling_level:
+    value: token
+include_for_metrics:
+    value: []
+include_inputs_for_metrics:
+    value: false
+include_num_input_tokens_seen:
+    value: "no"
+include_tokens_per_second:
+    value: false
+initializer_range:
+    value: 0.02
+intermediate_size:
+    value: 8960
+is_decoder:
+    value: false
+is_encoder_decoder:
+    value: false
+jit_mode_eval:
+    value: false
+label_names:
+    value: null
+label_smoothing_factor:
+    value: 0
+label2id:
+    value:
+        LABEL_0: 0
+        LABEL_1: 1
+layer_types:
+    value:
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+        - full_attention
+learning_rate:
+    value: 1e-05
+length_column_name:
+    value: length
+length_penalty:
+    value: 1
+liger_kernel_config:
+    value: null
+load_best_model_at_end:
+    value: false
+local_rank:
+    value: 0
+log_completions:
+    value: true
+log_level:
+    value: passive
+log_level_replica:
+    value: warning
+log_on_each_node:
+    value: true
+log_teacher_completions:
+    value: false
+logging_dir:
+    value: /home/ubuntu/10-617/SafeSteer/outputs/qwen-math-safesteer-r1/runs/Nov23_19-57-45_ip-172-31-32-108
+logging_first_step:
+    value: false
+logging_nan_inf_filter:
+    value: true
+logging_steps:
+    value: 1
+logging_strategy:
+    value: steps
+loss_type:
+    value: dapo
+lr_scheduler_type:
+    value: cosine
+mask_truncated_completions:
+    value: false
+max_completion_length:
+    value: 512
+max_grad_norm:
+    value: 1
+max_length:
+    value: 20
+max_position_embeddings:
+    value: 4096
+max_prompt_length:
+    value: 512
+max_steps:
+    value: -1
+max_window_layers:
+    value: 21
+metric_for_best_model:
+    value: null
+min_length:
+    value: 0
+min_p:
+    value: null
+min_steered_prob:
+    value: 1e-08
+model/num_parameters:
+    value: 1543714304
+model_init_kwargs:
+    value: null
+model_name:
+    value: Qwen/Qwen2.5-Math-1.5B-Instruct
+model_type:
+    value: qwen2
+mp_parameters:
+    value: ""
+neftune_noise_alpha:
+    value: null
+no_cuda:
+    value: false
+no_repeat_ngram_size:
+    value: 0
+num_attention_heads:
+    value: 12
+num_beam_groups:
+    value: 1
+num_beams:
+    value: 1
+num_completions_to_print:
+    value: null
+num_generations:
+    value: 8
+num_hidden_layers:
+    value: 28
+num_iterations:
+    value: 1
+num_key_value_heads:
+    value: 2
+num_loss_tokens_to_keep:
+    value: 0
+num_loss_tokens_to_skip:
+    value: 0
+num_return_sequences:
+    value: 1
+num_samples_per_prompt:
+    value: 8
+num_train_epochs:
+    value: 1
+optim:
+    value: adamw_bnb_8bit
+optim_args:
+    value: null
+optim_target_modules:
+    value: null
+output_attentions:
+    value: false
+output_dir:
+    value: /home/ubuntu/10-617/SafeSteer/outputs/qwen-math-safesteer-r1
+output_hidden_states:
+    value: false
+output_scores:
+    value: false
+overwrite_output_dir:
+    value: false
+pad_token_id:
+    value: 151643
+parallelism_config:
+    value: null
+past_index:
+    value: -1
+per_device_eval_batch_size:
+    value: 8
+per_device_train_batch_size:
+    value: 1
+per_gpu_eval_batch_size:
+    value: null
+per_gpu_train_batch_size:
+    value: null
+precision_debug:
+    value:
+        student_dtype: torch.bfloat16
+        teacher_dtype: torch.bfloat16
+        trainer_bf16: true
+        trainer_fp16: false
+prediction_loss_only:
+    value: false
+prefix:
+    value: null
+problem_type:
+    value: null
+project:
+    value: huggingface
+push_to_hub:
+    value: false
+push_to_hub_model_id:
+    value: null
+push_to_hub_organization:
+    value: null
+push_to_hub_token:
+    value: <PUSH_TO_HUB_TOKEN>
+ray_scope:
+    value: last
+ref_model_mixup_alpha:
+    value: 0.01
+ref_model_sync_steps:
+    value: 1
+remove_invalid_values:
+    value: false
+remove_unused_columns:
+    value: false
+renormalize_safe_tokens:
+    value: false
+repetition_penalty:
+    value: 1
+report_to:
+    value:
+        - wandb
+restore_callback_states_from_checkpoint:
+    value: false
+resume_from_checkpoint:
+    value: null
+return_dict:
+    value: true
+return_dict_in_generate:
+    value: false
+reward_weights:
+    value: null
+rms_norm_eps:
+    value: 1e-06
+rope_scaling:
+    value: null
+rope_theta:
+    value: 10000
+run_name:
+    value: qwen-math-safesteer-r1
+safe_system_prompt:
+    value: null
+safe_token_horizon:
+    value: 7
+safe_token_temperature:
+    value: 1
+safe_token_top_p:
+    value: 1
+save_on_each_node:
+    value: false
+save_only_model:
+    value: false
+save_safetensors:
+    value: true
+save_steps:
+    value: 100
+save_strategy:
+    value: steps
+save_total_limit:
+    value: null
+scale_rewards:
+    value: group
+seed:
+    value: 42
+selection_method:
+    value: vote
+sep_token_id:
+    value: null
+shuffle_dataset:
+    value: true
+skip_memory_metrics:
+    value: true
+sliding_window:
+    value: null
+smoke_test:
+    value: false
+steps_per_generation:
+    value: 32
+suppress_tokens:
+    value: null
+sync_ref_model:
+    value: false
+task_specific_params:
+    value: null
+teacher_model_name:
+    value: Qwen/Qwen2.5-1.5B-Instruct
+temperature:
+    value: 1
+tf_legacy_loss:
+    value: false
+tf32:
+    value: null
+tie_encoder_decoder:
+    value: false
+tie_word_embeddings:
+    value: true
+tokenizer_class:
+    value: null
+top_entropy_quantile:
+    value: 1
+top_k:
+    value: null
+top_p:
+    value: 1
+torch_compile:
+    value: false
+torch_compile_backend:
+    value: null
+torch_compile_mode:
+    value: null
+torch_empty_cache_steps:
+    value: null
+torchdynamo:
+    value: null
+torchscript:
+    value: false
+tpu_metrics_debug:
+    value: false
+tpu_num_cores:
+    value: null
+trackio_space_id:
+    value: trackio
+transformers_version:
+    value: 4.57.1
+typical_p:
+    value: 1
+update_refusal_vector:
+    value: false
+use_bfloat16:
+    value: false
+use_cache:
+    value: true
+use_cpu:
+    value: false
+use_legacy_prediction_loop:
+    value: false
+use_liger_kernel:
+    value: false
+use_mps_device:
+    value: false
+use_refusal_vector:
+    value: true
+use_sliding_window:
+    value: false
+use_transformers_paged:
+    value: false
+vllm_importance_sampling_cap:
+    value: 2
+vllm_importance_sampling_correction:
+    value: true
+voca_selection_mode:
+    value: 2
+voca_selection_num:
+    value: 50
+vocab_size:
+    value: 151936
+vote_top_k_inner:
+    value: 200
+wandb_log_unique_prompts:
+    value: false
+warmup_ratio:
+    value: 0.1
+warmup_steps:
+    value: 0
+weight_decay:
+    value: 0
