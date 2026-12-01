@@ -39,6 +39,7 @@ class SafeSteerConfig:
 @dataclass
 class KDConfig:
     mode: str = "plain"  # "plain" (full-vocab KD, no steering) or "steered"
+    interaction_mode: str = "sequential"
     output_dir: str = "checkpoints/smoke_biloc_kd"
     param_dtype: str = "float32"
     kl_mode: str = "partition"

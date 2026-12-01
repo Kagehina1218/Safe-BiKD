@@ -51,6 +51,9 @@ class KDConfig:
     #            Needs safesteer.safe_token_path and a steered teacher
     #            (safesteer.steered_teacher_path or a hook_factory).
     mode: str = "plain"
+    # "sequential": direction B learns from Math after direction A updates it.
+    # "round_frozen": both directions learn from frozen beginning-of-round peers.
+    interaction_mode: str = "sequential"
     output_dir: str = "checkpoints/biloc_kd"
     param_dtype: str = "float32"   # master-weight dtype of trainable models
     kl_mode: str = "partition"     # steered mode only: partition | renormalized | selected_only

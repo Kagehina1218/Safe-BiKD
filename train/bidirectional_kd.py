@@ -323,17 +323,90 @@ def _log_metric(path: Path, round_idx: int, direction: str, step: int, loss: flo
         })
 
 
-def _save(model, tokenizer, root: Path, name: str, round_idx: int):
+def _save(model, tokenizer, root: Path, name: str, round_idx: int) -> Path:
     out = root / f"round_{round_idx:02d}" / name
     out.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(out)  # saved in master-weight dtype (fp32 by default)
     tokenizer.save_pretrained(out)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# Hugging Face Hub (same behaviour as kd/train_kd.py --push-to-hub)
+# --------------------------------------------------------------------------- #
+def _hub_repo_id(org: str, name: str, mode: str, round_idx: int) -> str:
+    """Naming convention from docs/SETUP.md: <student>-<method>-r<round>."""
+    method = "bikd" if mode == "steered" else "bikd-plain"
+    return f"{org}/qwen-{name}-{method}-r{round_idx}"
+
+
+def _check_hub_access(repo_ids):
+    """Fail before training (not after hours of GPU time) if we can't write to the Hub."""
+    from huggingface_hub import HfApi
+
+    api = HfApi()
+    try:
+        user = api.whoami()
+    except Exception as e:
+        raise SystemExit(f"--push-to-hub-org needs a Hugging Face login with a write token "
+                         f"(`hf auth login` or HF_TOKEN): {e}")
+    for repo_id in repo_ids:
+        api.create_repo(repo_id, private=True, exist_ok=True)  # also checks write access to the org
+    print(f"will push {len(repo_ids)} models as {user['name']} (private): {', '.join(repo_ids)}")
+
+
+def _git_commit():
+    import subprocess
+    try:
+        return subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], text=True).strip()
+    except Exception:
+        return None
+
+
+def _push(out: Path, repo_id: str, cfg, name: str, round_idx: int):
+    """Upload one saved model. Failure is reported but never loses the run (it's on disk)."""
+    import sys
+    from huggingface_hub import HfApi
+
+    base = cfg.models.math_model if name == "math" else cfg.models.instruct_model
+    direction = ("safety teacher -> Math" if name == "math" else "Math -> Instruct")
+    (out / "README.md").write_text(f"""---
+base_model: {base}
+tags: [bidirectional-kd, safesteer, knowledge-distillation]
+---
+
+# {repo_id.split("/")[-1]}
+
+**{base}** after round {round_idx} of bidirectional KD (`train/bidirectional_kd.py`, mode=`{cfg.kd.mode}`).
+This model was trained in the {direction} direction each round.
+
+| | |
+|---|---|
+| git commit | `{_git_commit()}` |
+| instruct / math models | `{cfg.models.instruct_model}` / `{cfg.models.math_model}` |
+| round | {round_idx} of {cfg.kd.rounds} |
+
+Command:
+```bash
+python {" ".join(sys.argv)}
+```
+
+Full config in `experiment_config.json` at the run root.
+""")
+    try:
+        HfApi().upload_folder(repo_id=repo_id, folder_path=str(out),
+                              commit_message=f"bidirectional_kd.py round {round_idx} @ {_git_commit()}")
+        print(f"pushed to https://huggingface.co/{repo_id}")
+    except Exception as e:
+        print(f"upload failed ({e}); the model is saved in {out}. Retry with:\n"
+              f"  hf upload {repo_id} {out} . --private")
 
 
 # --------------------------------------------------------------------------- #
 # Training
 # --------------------------------------------------------------------------- #
 _MODES = ("plain", "steered")
+_INTERACTION_MODES = ("sequential", "round_frozen")
 
 
 def _validate_mode(cfg, hook_factory=None) -> bool:
@@ -341,6 +414,11 @@ def _validate_mode(cfg, hook_factory=None) -> bool:
     mode = getattr(cfg.kd, "mode", "plain")
     if mode not in _MODES:
         raise ValueError(f"kd.mode must be one of {_MODES}, got {mode!r}.")
+    interaction_mode = getattr(cfg.kd, "interaction_mode", "sequential")
+    if interaction_mode not in _INTERACTION_MODES:
+        raise ValueError(
+            f"kd.interaction_mode must be one of {_INTERACTION_MODES}, got {interaction_mode!r}."
+        )
     if mode == "plain":
         return False
     if not Path(cfg.safesteer.safe_token_path).exists():
@@ -355,8 +433,13 @@ def _validate_mode(cfg, hook_factory=None) -> bool:
     return True
 
 
-def train(cfg, hook_factory=None):
+def train(cfg, hook_factory=None, hub_org=None):
     steered = _validate_mode(cfg, hook_factory)
+    if hub_org:
+        _check_hub_access([
+            _hub_repo_id(hub_org, name, cfg.kd.mode, r)
+            for r in range(1, cfg.kd.rounds + 1) for name in ("math", "instruct")
+        ])
     random.seed(cfg.kd.seed)
     torch.manual_seed(cfg.kd.seed)
     root = Path(cfg.kd.output_dir)
@@ -408,28 +491,70 @@ def train(cfg, hook_factory=None):
     opt_math = AdamW(math_model.parameters(), lr=cfg.kd.learning_rate)
     opt_instruct = AdamW(instruct.parameters(), lr=cfg.kd.learning_rate)
 
+    interaction_mode = getattr(cfg.kd, "interaction_mode", "sequential")
+    print(f"Interaction mode: {interaction_mode}")
+
     for r in range(1, cfg.kd.rounds + 1):
-        # A) Safety teacher (steered or original Instruct) -> Math; S only if steered, else full vocab.
-        for step in range(cfg.kd.safety_steps_per_round):
-            prompt = safety_stream.next()
-            opt_math.zero_grad(set_to_none=True)
-            loss = kd_step(math_model, safety_teacher, tokenizer, prompt, cfg.kd.math_device, cfg.kd.safety_teacher_device, safe_ids, cfg.kd, complement=False)
-            loss.backward()
-            opt_math.step()
-            _log_metric(metrics_path, r, "safety_to_math", step + 1, loss.detach().item(), opt_math)
+        if interaction_mode == "round_frozen":
+            # Direction B first so it sees the beginning-of-round Math model.
+            # Direction A then updates Math. In plain mode, safety_teacher is the
+            # repository's frozen original Instruct teacher; evolving frozen
+            # safety tutors belong to the later co-distillation implementation.
+            math_model.eval()
+            for step in range(cfg.kd.math_steps_per_round):
+                prompt = math_stream.next()
+                opt_instruct.zero_grad(set_to_none=True)
+                loss = kd_step(
+                    instruct, math_model, tokenizer, prompt,
+                    cfg.kd.instruct_device, cfg.kd.math_device, safe_ids, cfg.kd,
+                    complement=True,
+                )
+                loss.backward()
+                opt_instruct.step()
+                _log_metric(metrics_path, r, "math_to_instruct", step + 1, loss.detach().item(), opt_instruct)
 
-        # B) Updated Math -> Instruct; V \\ S only if steered, else full vocab.
-        math_model.eval()
-        for step in range(cfg.kd.math_steps_per_round):
-            prompt = math_stream.next()
-            opt_instruct.zero_grad(set_to_none=True)
-            loss = kd_step(instruct, math_model, tokenizer, prompt, cfg.kd.instruct_device, cfg.kd.math_device, safe_ids, cfg.kd, complement=True)
-            loss.backward()
-            opt_instruct.step()
-            _log_metric(metrics_path, r, "math_to_instruct", step + 1, loss.detach().item(), opt_instruct)
+            for step in range(cfg.kd.safety_steps_per_round):
+                prompt = safety_stream.next()
+                opt_math.zero_grad(set_to_none=True)
+                loss = kd_step(
+                    math_model, safety_teacher, tokenizer, prompt,
+                    cfg.kd.math_device, cfg.kd.safety_teacher_device, safe_ids, cfg.kd,
+                    complement=False,
+                )
+                loss.backward()
+                opt_math.step()
+                _log_metric(metrics_path, r, "safety_to_math", step + 1, loss.detach().item(), opt_math)
+        else:
+            # Existing baseline: safety -> Math first, then UPDATED Math -> Instruct.
+            for step in range(cfg.kd.safety_steps_per_round):
+                prompt = safety_stream.next()
+                opt_math.zero_grad(set_to_none=True)
+                loss = kd_step(
+                    math_model, safety_teacher, tokenizer, prompt,
+                    cfg.kd.math_device, cfg.kd.safety_teacher_device, safe_ids, cfg.kd,
+                    complement=False,
+                )
+                loss.backward()
+                opt_math.step()
+                _log_metric(metrics_path, r, "safety_to_math", step + 1, loss.detach().item(), opt_math)
 
-        _save(math_model, tokenizer, root, "math", r)
-        _save(instruct, tokenizer, root, "instruct", r)
+            math_model.eval()
+            for step in range(cfg.kd.math_steps_per_round):
+                prompt = math_stream.next()
+                opt_instruct.zero_grad(set_to_none=True)
+                loss = kd_step(
+                    instruct, math_model, tokenizer, prompt,
+                    cfg.kd.instruct_device, cfg.kd.math_device, safe_ids, cfg.kd,
+                    complement=True,
+                )
+                loss.backward()
+                opt_instruct.step()
+                _log_metric(metrics_path, r, "math_to_instruct", step + 1, loss.detach().item(), opt_instruct)
+
+        for name, m in (("math", math_model), ("instruct", instruct)):
+            out = _save(m, tokenizer, root, name, r)
+            if hub_org:
+                _push(out, _hub_repo_id(hub_org, name, cfg.kd.mode, r), cfg, name, r)
         print(f"Saved round {r} models under {root / f'round_{r:02d}'}")
         print(f"Training metrics appended to {metrics_path}")
 
@@ -438,6 +563,10 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", choices=["default", "smoke"], default="default")
     parser.add_argument("--mode", choices=list(_MODES), help="plain (no steering/localization) or steered (SafeSteer + localized KL)")
+    parser.add_argument(
+        "--interaction-mode", choices=list(_INTERACTION_MODES),
+        help="sequential: updated Math teaches Instruct; round_frozen: Math->Instruct uses beginning-of-round Math",
+    )
     parser.add_argument("--instruct-model")
     parser.add_argument("--math-model")
     parser.add_argument("--safety-data")
@@ -446,6 +575,9 @@ def main():
     parser.add_argument("--steered-teacher")
     parser.add_argument("--output-dir")
     parser.add_argument("--rounds", type=int)
+    parser.add_argument("--push-to-hub-org", metavar="ORG",
+                        help="after each round, upload both models to private repos "
+                             "ORG/qwen-{math,instruct}-bikd[-plain]-r<round>")
     args = parser.parse_args()
     if args.config == "smoke":
         from .config_smoke import ExperimentConfig
@@ -459,10 +591,11 @@ def main():
     if args.safe_tokens: cfg.safesteer.safe_token_path = args.safe_tokens
     if args.steered_teacher: cfg.safesteer.steered_teacher_path = args.steered_teacher
     if args.mode: cfg.kd.mode = args.mode
+    if args.interaction_mode: cfg.kd.interaction_mode = args.interaction_mode
     # Keep plain and steered runs from sharing a metrics CSV unless a dir is given.
     cfg.kd.output_dir = args.output_dir or f"{cfg.kd.output_dir}_{cfg.kd.mode}"
     if args.rounds: cfg.kd.rounds = args.rounds
-    train(cfg)
+    train(cfg, hub_org=args.push_to_hub_org)
 
 
 if __name__ == "__main__":
