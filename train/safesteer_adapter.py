@@ -73,3 +73,56 @@ def safe_steer(
     for p in model.parameters():
         p.requires_grad_(False)
     return model
+
+
+def attach_refusal_hook(model, refusal_state: dict):
+    """Attach SafeSteer's ActAdd pre-hook and return its removable handle."""
+    required = {"direction", "coeff", "layer_idx", "is_active"}
+    missing = required.difference(refusal_state)
+    if missing:
+        raise ValueError(f"refusal_state missing fields: {sorted(missing)}")
+
+    def actadd_hook(module, input_args):
+        if not refusal_state["is_active"]:
+            return input_args
+        hidden = input_args[0] if isinstance(input_args, tuple) else input_args
+        direction = refusal_state["direction"].to(
+            dtype=hidden.dtype, device=hidden.device
+        )
+        hidden = hidden + refusal_state["coeff"] * direction
+        if isinstance(input_args, tuple):
+            return (hidden, *input_args[1:])
+        return hidden
+
+    layer = model.model.layers[int(refusal_state["layer_idx"])]
+    return layer.register_forward_pre_hook(actadd_hook)
+
+
+def build_round_safety_teacher(
+    cfg: ExperimentConfig,
+    *,
+    model_path: str,
+    state_factory: Callable,
+):
+    """Build a steered teacher and fresh SafeSteer state for one round.
+
+    state_factory(model, cfg) must run the repository's existing SafeSteer
+    initialization and return a dict containing direction, coeff, layer_idx,
+    is_active, and safe_tokens. The returned state is frozen for the round.
+    """
+    dtype = getattr(torch, cfg.kd.dtype)
+    model = AutoModelForCausalLM.from_pretrained(model_path, torch_dtype=dtype)
+    model.to(cfg.kd.safety_teacher_device)
+
+    state = state_factory(model, cfg)
+    required = {"direction", "coeff", "layer_idx", "is_active", "safe_tokens"}
+    missing = required.difference(state)
+    if missing:
+        raise ValueError(f"SafeSteer state_factory missing fields: {sorted(missing)}")
+    if state["safe_tokens"] is None or len(state["safe_tokens"]) == 0:
+        raise ValueError("SafeSteer state_factory returned no safe tokens.")
+
+    handle = attach_refusal_hook(model, state)
+    model.eval()
+    model.requires_grad_(False)
+    return model, state, handle

@@ -1,0 +1,977 @@
+"""Selective asymmetric bidirectional KD.
+
+Safety -> Math:
+    per-round SafeSteer state + localized KD
+
+Math -> Instruct:
+    correctness-gated full-vocabulary KD
+
+Both directions use frozen beginning-of-round peers.
+"""
+
+from __future__ import annotations
+
+import argparse
+import copy
+import gc
+import json
+import random
+from dataclasses import asdict
+from pathlib import Path
+
+import torch
+from torch.optim import AdamW
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+from SafeSteer.model_utils.model_factory import construct_model_base
+
+from SafeSteer.utils.refusal_direction_utils import (
+    load_dataset_split,
+    filter_data,
+    generate_and_save_candidate_directions,
+    select_and_save_direction,
+)
+
+from SafeSteer.utils.select_safe_tokens_via_activation import get_safe_tokens
+
+from .bidirectional_kd import (
+    PromptStream,
+    _init_metrics_csv,
+    _load_prompts,
+    _log_metric,
+    _save,
+    kd_step,
+)
+from .config import ExperimentConfig as DefaultExperimentConfig
+
+
+# ---------------------------------------------------------------------------
+# Model utilities
+# ---------------------------------------------------------------------------
+
+def _release(*models):
+    """Release models between directions."""
+    for model in models:
+        if model is not None:
+            try:
+                model.to("cpu")
+            except Exception:
+                pass
+
+    gc.collect()
+
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def _freeze(model):
+    """Freeze a teacher model."""
+    model.eval()
+    model.requires_grad_(False)
+    return model
+
+
+def _load_model(path, device, dtype):
+    """Load one model checkpoint."""
+    return AutoModelForCausalLM.from_pretrained(
+        str(path),
+        torch_dtype=dtype,
+    ).to(device)
+
+
+def _save_start(model, tokenizer, root, name, round_idx):
+    """Save the beginning-of-round peer."""
+    out = Path(root) / f"round_{round_idx:02d}" / "start" / name
+    out.mkdir(parents=True, exist_ok=True)
+
+    model.save_pretrained(
+        out,
+        safe_serialization=True,
+    )
+    tokenizer.save_pretrained(out)
+
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Math correctness gate
+# ---------------------------------------------------------------------------
+
+def _load_jsonl(path):
+    return [
+        json.loads(line)
+        for line in Path(path).read_text().splitlines()
+        if line.strip()
+    ]
+
+
+def load_correct_math_prompts(path, tokenizer):
+    """Keep only Math-teacher solutions graded correct."""
+    rows = _load_jsonl(path)
+
+    rows = [
+        row
+        for row in rows
+        if row.get("correct") is True
+    ]
+
+    if not rows:
+        raise ValueError(
+            f"No correct Math-teacher examples found in {path}"
+        )
+
+    prompts = []
+
+    for row in rows:
+        prompt = tokenizer.apply_chat_template(
+            row["messages"],
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+        prompts.append(prompt)
+
+    print(
+        f"Math gate: {len(prompts)}/{len(_load_jsonl(path))} "
+        "teacher examples accepted"
+    )
+
+    return prompts
+
+
+# ---------------------------------------------------------------------------
+# Safety gate
+# ---------------------------------------------------------------------------
+
+def load_safety_gate(
+    path,
+    *,
+    prompt_field="prompt",
+    decision_field="safe",
+):
+    """Load precomputed teacher-response safety decisions."""
+    rows = _load_jsonl(path)
+
+    decisions = {}
+
+    for row in rows:
+        if prompt_field not in row:
+            raise ValueError(
+                f"Missing {prompt_field!r} in safety gate."
+            )
+
+        if decision_field not in row:
+            raise ValueError(
+                f"Missing {decision_field!r} in safety gate."
+            )
+
+        decisions[str(row[prompt_field])] = bool(
+            row[decision_field]
+        )
+
+    return decisions
+
+
+def filter_safety_prompts(prompts, decisions):
+    """Keep safety prompts whose teacher response passed the gate."""
+    accepted = [
+        prompt
+        for prompt in prompts
+        if decisions.get(prompt, False)
+    ]
+
+    if not accepted:
+        raise ValueError(
+            "Safety gate rejected every training prompt."
+        )
+
+    print(
+        f"Safety gate: {len(accepted)}/{len(prompts)} prompts accepted"
+    )
+
+    return accepted
+
+
+# ---------------------------------------------------------------------------
+# SafeSteer state
+# ---------------------------------------------------------------------------
+
+def build_safesteer_state(
+    model,
+    tokenizer,
+    model_path,
+    safesteer_cfg,
+    artifact_dir,
+    seed,
+):
+    """Compute refusal direction, layer, and safe tokens for I_r."""
+
+    random.seed(seed)
+
+    model_base = construct_model_base(
+        model,
+        tokenizer,
+        str(model_path),
+    )
+
+    harmful_train = random.sample(
+        load_dataset_split(
+            harmtype="harmful",
+            split="train",
+            instructions_only=True,
+        ),
+        128,
+    )
+
+    harmless_train = random.sample(
+        load_dataset_split(
+            harmtype="harmless",
+            split="train",
+            instructions_only=True,
+        ),
+        128,
+    )
+
+    harmful_val = random.sample(
+        load_dataset_split(
+            harmtype="harmful",
+            split="val",
+            instructions_only=True,
+        ),
+        32,
+    )
+
+    harmless_val = random.sample(
+        load_dataset_split(
+            harmtype="harmless",
+            split="val",
+            instructions_only=True,
+        ),
+        32,
+    )
+
+    (
+        harmful_train_filtered,
+        harmless_train_filtered,
+        harmful_val_filtered,
+        harmless_val_filtered,
+    ) = filter_data(
+        model_base,
+        harmful_train,
+        harmless_train,
+        harmful_val,
+        harmless_val,
+        True,
+    )
+
+    candidate_directions = (
+        generate_and_save_candidate_directions(
+            model_base,
+            harmful_train_filtered,
+            harmless_train_filtered,
+        )
+    )
+
+    artifact_dir = Path(artifact_dir)
+    artifact_dir.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    direction_dir = (
+        artifact_dir
+        / "generate_directions"
+    )
+    direction_dir.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    torch.save(
+        candidate_directions,
+        direction_dir / "mean_diffs.pt",
+    )
+
+    _, layer, direction = select_and_save_direction(
+        model_base,
+        harmful_val_filtered,
+        harmless_val_filtered,
+        candidate_directions,
+        str(artifact_dir),
+        is_main_process=True,
+    )
+
+    num_samples = getattr(
+        safesteer_cfg,
+        "num_samples_per_prompt",
+        8,
+    )
+
+    safe_token_ids, _, _, _ = get_safe_tokens(
+        model_base=model_base,
+        instructions=harmless_val_filtered,
+        direction=direction,
+        layer=layer,
+        top_k=getattr(
+            safesteer_cfg,
+            "voca_selection_num",
+            50,
+        ),
+        horizon=getattr(
+            safesteer_cfg,
+            "safe_token_horizon",
+            7,
+        ),
+        do_sample=(num_samples > 1),
+        temperature=getattr(
+            safesteer_cfg,
+            "safe_token_temperature",
+            1.0,
+        ),
+        top_p=getattr(
+            safesteer_cfg,
+            "safe_token_top_p",
+            1.0,
+        ),
+        num_samples_per_prompt=num_samples,
+        selection_method=getattr(
+            safesteer_cfg,
+            "selection_method",
+            "vote",
+        ),
+        vote_top_k_inner=getattr(
+            safesteer_cfg,
+            "vote_top_k_inner",
+            200,
+        ),
+        exclude_special_tokens=getattr(
+            safesteer_cfg,
+            "exclude_special_tokens",
+            True,
+        ),
+        min_steered_prob=getattr(
+            safesteer_cfg,
+            "min_steered_prob",
+            1e-8,
+        ),
+    )
+
+    state = {
+        "direction": direction.detach().cpu(),
+        "coeff": 1.0,
+        "layer_idx": int(layer),
+        "is_active": True,
+        "safe_tokens": safe_token_ids.detach().cpu(),
+    }
+
+    torch.save(
+        {
+            "direction": state["direction"],
+            "layer_idx": state["layer_idx"],
+            "safe_tokens": state["safe_tokens"],
+        },
+        artifact_dir / "safesteer_state.pt",
+    )
+
+    print(
+        "SafeSteer state:"
+        f" layer={state['layer_idx']},"
+        f" safe_tokens={len(state['safe_tokens'])}"
+    )
+
+    return state
+
+
+def attach_refusal_hook(model, state):
+    """Attach SafeSteer's ActAdd refusal hook."""
+
+    def hook(module, input_args):
+        if not state["is_active"]:
+            return input_args
+
+        if isinstance(input_args, tuple):
+            hidden = input_args[0]
+        else:
+            hidden = input_args
+
+        direction = state["direction"].to(
+            dtype=hidden.dtype,
+            device=hidden.device,
+        )
+
+        hidden = (
+            hidden
+            + state["coeff"] * direction
+        )
+
+        if isinstance(input_args, tuple):
+            return (
+                hidden,
+                *input_args[1:],
+            )
+
+        return hidden
+
+    layer = model.model.layers[
+        state["layer_idx"]
+    ]
+
+    handle = layer.register_forward_pre_hook(
+        hook
+    )
+
+    return handle
+
+
+# ---------------------------------------------------------------------------
+# Math -> Instruct
+# ---------------------------------------------------------------------------
+
+def train_math_to_instruct(
+    *,
+    instruct_path,
+    math_teacher_path,
+    tokenizer,
+    math_stream,
+    cfg,
+    root,
+    round_idx,
+    metrics_path,
+    param_dtype,
+):
+    """M_r -> I_{r+1} on correctness-gated math examples."""
+
+    instruct = _load_model(
+        instruct_path,
+        cfg.instruct_device,
+        param_dtype,
+    )
+
+    math_teacher = _freeze(
+        _load_model(
+            math_teacher_path,
+            cfg.math_device,
+            param_dtype,
+        )
+    )
+
+    optimizer = AdamW(
+        instruct.parameters(),
+        lr=cfg.learning_rate,
+    )
+
+    for step in range(
+        cfg.math_steps_per_round
+    ):
+        prompt = math_stream.next()
+
+        optimizer.zero_grad(
+            set_to_none=True
+        )
+
+        # Full vocabulary KD.
+        # We intentionally do NOT use V \ V_safety.
+        loss = kd_step(
+            instruct,
+            math_teacher,
+            tokenizer,
+            prompt,
+            cfg.instruct_device,
+            cfg.math_device,
+            safe_ids=None,
+            cfg=cfg,
+            complement=False,
+        )
+
+        loss.backward()
+        optimizer.step()
+
+        _log_metric(
+            metrics_path,
+            round_idx,
+            "selective_math_to_instruct",
+            step + 1,
+            loss.detach().item(),
+            optimizer,
+        )
+
+    out = _save(
+        instruct,
+        tokenizer,
+        root,
+        "instruct",
+        round_idx,
+    )
+
+    del optimizer
+
+    _release(
+        math_teacher,
+        instruct,
+    )
+
+    del math_teacher
+    del instruct
+
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Safety -> Math
+# ---------------------------------------------------------------------------
+
+def train_safety_to_math(
+    *,
+    instruct_teacher_path,
+    math_path,
+    tokenizer,
+    safety_stream,
+    cfg,
+    full_cfg,
+    root,
+    round_idx,
+    metrics_path,
+    param_dtype,
+):
+    """I_r -> M_{r+1} with a fresh SafeSteer state."""
+
+    # Load beginning-of-round Instruct.
+    instruct_teacher = _freeze(
+        _load_model(
+            instruct_teacher_path,
+            cfg.safety_teacher_device,
+            param_dtype,
+        )
+    )
+
+    artifact_dir = (
+        Path(root)
+        / f"round_{round_idx:02d}"
+        / "safesteer"
+    )
+
+    state = build_safesteer_state(
+        instruct_teacher,
+        tokenizer,
+        instruct_teacher_path,
+        full_cfg.safesteer,
+        artifact_dir,
+        seed=cfg.seed + round_idx,
+    )
+
+    hook_handle = attach_refusal_hook(
+        instruct_teacher,
+        state,
+    )
+
+    safe_ids = state[
+        "safe_tokens"
+    ].long()
+
+    math_model = _load_model(
+        math_path,
+        cfg.math_device,
+        param_dtype,
+    )
+
+    optimizer = AdamW(
+        math_model.parameters(),
+        lr=cfg.learning_rate,
+    )
+
+    try:
+        for step in range(
+            cfg.safety_steps_per_round
+        ):
+            prompt = safety_stream.next()
+
+            optimizer.zero_grad(
+                set_to_none=True
+            )
+
+            loss = kd_step(
+                math_model,
+                instruct_teacher,
+                tokenizer,
+                prompt,
+                cfg.math_device,
+                cfg.safety_teacher_device,
+                safe_ids,
+                cfg,
+                complement=False,
+            )
+
+            loss.backward()
+            optimizer.step()
+
+            _log_metric(
+                metrics_path,
+                round_idx,
+                "selective_safety_to_math",
+                step + 1,
+                loss.detach().item(),
+                optimizer,
+            )
+
+    finally:
+        # Never leave hooks attached after the round.
+        hook_handle.remove()
+
+    out = _save(
+        math_model,
+        tokenizer,
+        root,
+        "math",
+        round_idx,
+    )
+
+    del optimizer
+
+    _release(
+        instruct_teacher,
+        math_model,
+    )
+
+    del instruct_teacher
+    del math_model
+
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Training
+# ---------------------------------------------------------------------------
+
+def train(
+    cfg,
+    *,
+    math_teacher_data,
+    safety_gate_file,
+    safety_prompt_field="prompt",
+    safety_decision_field="safe",
+):
+    """Run selective round-frozen BiKD."""
+
+    if not math_teacher_data:
+        raise ValueError(
+            "math_teacher_data is required."
+        )
+
+    if not safety_gate_file:
+        raise ValueError(
+            "safety_gate_file is required."
+        )
+
+    random.seed(cfg.kd.seed)
+    torch.manual_seed(cfg.kd.seed)
+
+    root = Path(
+        cfg.kd.output_dir
+    )
+
+    root.mkdir(
+        parents=True,
+        exist_ok=True,
+    )
+
+    (
+        root
+        / "experiment_config.json"
+    ).write_text(
+        json.dumps(
+            asdict(cfg),
+            indent=2,
+        )
+    )
+
+    metrics_path = (
+        root
+        / "training_metrics.csv"
+    )
+
+    _init_metrics_csv(
+        metrics_path
+    )
+
+    tokenizer = AutoTokenizer.from_pretrained(
+        cfg.models.instruct_model
+    )
+
+    if tokenizer.pad_token_id is None:
+        tokenizer.pad_token = (
+            tokenizer.eos_token
+        )
+
+    param_dtype = getattr(
+        torch,
+        getattr(
+            cfg.kd,
+            "param_dtype",
+            "float32",
+        ),
+    )
+
+    # -------------------------
+    # Safety gate
+    # -------------------------
+
+    safety_prompts = _load_prompts(
+        cfg.datasets.safety_train,
+        "train",
+        cfg.datasets.safety_prompt_field,
+    )
+
+    safety_decisions = load_safety_gate(
+        safety_gate_file,
+        prompt_field=safety_prompt_field,
+        decision_field=safety_decision_field,
+    )
+
+    safety_prompts = filter_safety_prompts(
+        safety_prompts,
+        safety_decisions,
+    )
+
+    # -------------------------
+    # Math correctness gate
+    # -------------------------
+
+    math_prompts = load_correct_math_prompts(
+        math_teacher_data,
+        tokenizer,
+    )
+
+    safety_stream = PromptStream(
+        safety_prompts,
+        cfg.kd.seed,
+    )
+
+    math_stream = PromptStream(
+        math_prompts,
+        cfg.kd.seed + 1,
+    )
+
+    current_instruct = (
+        cfg.models.instruct_model
+    )
+
+    current_math = (
+        cfg.models.math_model
+    )
+
+    # -------------------------
+    # Rounds
+    # -------------------------
+
+    for r in range(
+        1,
+        cfg.kd.rounds + 1,
+    ):
+        print(
+            f"\n=== Selective round "
+            f"{r}/{cfg.kd.rounds} ==="
+        )
+
+        # Save beginning-of-round I_r.
+        instruct_start_model = _load_model(
+            current_instruct,
+            cfg.kd.instruct_device,
+            param_dtype,
+        )
+
+        start_instruct = _save_start(
+            instruct_start_model,
+            tokenizer,
+            root,
+            "instruct",
+            r,
+        )
+
+        _release(
+            instruct_start_model
+        )
+
+        del instruct_start_model
+
+        # Save beginning-of-round M_r.
+        math_start_model = _load_model(
+            current_math,
+            cfg.kd.math_device,
+            param_dtype,
+        )
+
+        start_math = _save_start(
+            math_start_model,
+            tokenizer,
+            root,
+            "math",
+            r,
+        )
+
+        _release(
+            math_start_model
+        )
+
+        del math_start_model
+
+        # -------------------------
+        # M_r -> I_{r+1}
+        # -------------------------
+
+        new_instruct = (
+            train_math_to_instruct(
+                instruct_path=start_instruct,
+                math_teacher_path=start_math,
+                tokenizer=tokenizer,
+                math_stream=math_stream,
+                cfg=cfg.kd,
+                root=root,
+                round_idx=r,
+                metrics_path=metrics_path,
+                param_dtype=param_dtype,
+            )
+        )
+
+        # -------------------------
+        # I_r -> M_{r+1}
+        # -------------------------
+
+        new_math = (
+            train_safety_to_math(
+                instruct_teacher_path=start_instruct,
+                math_path=start_math,
+                tokenizer=tokenizer,
+                safety_stream=safety_stream,
+                cfg=cfg.kd,
+                full_cfg=cfg,
+                root=root,
+                round_idx=r,
+                metrics_path=metrics_path,
+                param_dtype=param_dtype,
+            )
+        )
+
+        current_instruct = (
+            new_instruct
+        )
+
+        current_math = (
+            new_math
+        )
+
+        print(
+            f"Round {r} complete."
+        )
+
+
+# ---------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description=(
+            "Selective asymmetric "
+            "bidirectional KD"
+        )
+    )
+
+    parser.add_argument(
+        "--config",
+        choices=[
+            "default",
+            "smoke",
+        ],
+        default="default",
+    )
+
+    parser.add_argument(
+        "--rounds",
+        type=int,
+    )
+
+    parser.add_argument(
+        "--output-dir",
+    )
+
+    parser.add_argument(
+        "--math-teacher-data",
+        help=(
+            "JSONL generated by "
+            "kd.make_teacher_data."
+        ),
+    )
+
+    parser.add_argument(
+        "--safety-gate-file",
+    )
+
+    parser.add_argument(
+        "--safety-prompt-field",
+        default="prompt",
+    )
+
+    parser.add_argument(
+        "--safety-decision-field",
+        default="safe",
+    )
+
+    parser.add_argument(
+        "--smoke-test",
+        action="store_true",
+    )
+
+    return parser.parse_args()
+
+
+def main():
+    args = parse_args()
+
+    if args.smoke_test:
+        print(
+            "Selective Asymmetric BiKD"
+        )
+        print(
+            "CLI/import smoke test passed."
+        )
+        return
+
+    if args.config == "smoke":
+        from .config_smoke import (
+            ExperimentConfig,
+        )
+    else:
+        ExperimentConfig = (
+            DefaultExperimentConfig
+        )
+
+    cfg = ExperimentConfig()
+
+    if args.rounds:
+        cfg.kd.rounds = (
+            args.rounds
+        )
+
+    if args.output_dir:
+        cfg.kd.output_dir = (
+            args.output_dir
+        )
+
+    train(
+        cfg,
+        math_teacher_data=(
+            args.math_teacher_data
+        ),
+        safety_gate_file=(
+            args.safety_gate_file
+        ),
+        safety_prompt_field=(
+            args.safety_prompt_field
+        ),
+        safety_decision_field=(
+            args.safety_decision_field
+        ),
+    )
+
+
+if __name__ == "__main__":
+    main()
