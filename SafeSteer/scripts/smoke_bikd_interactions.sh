@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cd "$(dirname "$0")/.."
+# Run from the repo root: `train/` and the data paths are relative to it.
+cd "$(dirname "$0")/../.."
+
+# Uses train/config_smoke.py (real Qwen pair, bf16). bidirectional_kd keeps both
+# students resident (~27 GB), so this needs a >= 40 GB GPU, not the 24 GB A10G.
 
 rm -rf checkpoints/smoke_bikd_sequential checkpoints/smoke_bikd_round_frozen
 

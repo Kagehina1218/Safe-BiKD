@@ -16,6 +16,7 @@ import copy
 import gc
 import json
 import random
+import sys
 from dataclasses import asdict
 from pathlib import Path
 
@@ -23,16 +24,24 @@ import torch
 from torch.optim import AdamW
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
-from SafeSteer.model_utils.model_factory import construct_model_base
+# The vendored SafeSteer code imports its own packages top-level
+# (`from model_utils...`, `from utils...`), i.e. it expects SafeSteer/ as its root.
+# Put that directory on the path and import the same way, so each SafeSteer module
+# is loaded once (importing via `SafeSteer.model_utils` would fail inside them).
+_SAFESTEER_DIR = Path(__file__).resolve().parents[1] / "SafeSteer"
+if str(_SAFESTEER_DIR) not in sys.path:
+    sys.path.insert(0, str(_SAFESTEER_DIR))
 
-from SafeSteer.utils.refusal_direction_utils import (
+from model_utils.model_factory import construct_model_base  # noqa: E402
+
+from utils.refusal_direction_utils import (  # noqa: E402
     load_dataset_split,
     filter_data,
     generate_and_save_candidate_directions,
     select_and_save_direction,
 )
 
-from SafeSteer.utils.select_safe_tokens_via_activation import get_safe_tokens
+from utils.select_safe_tokens_via_activation import get_safe_tokens  # noqa: E402
 
 from .bidirectional_kd import (
     PromptStream,
@@ -105,33 +114,28 @@ def _load_jsonl(path):
     ]
 
 
-def load_correct_math_prompts(path, tokenizer):
-    """Keep only Math-teacher solutions graded correct."""
-    rows = _load_jsonl(path)
+def load_correct_math_prompts(path):
+    """Keep only Math-teacher solutions graded correct.
 
-    rows = [
-        row
-        for row in rows
+    Returns the raw chat `messages` (system + user, as written by
+    kd.make_teacher_data). They are NOT templated here: kd_step -> _chat_ids
+    applies the chat template exactly once.
+    """
+    all_rows = _load_jsonl(path)
+
+    prompts = [
+        row["messages"]
+        for row in all_rows
         if row.get("correct") is True
     ]
 
-    if not rows:
+    if not prompts:
         raise ValueError(
             f"No correct Math-teacher examples found in {path}"
         )
 
-    prompts = []
-
-    for row in rows:
-        prompt = tokenizer.apply_chat_template(
-            row["messages"],
-            tokenize=False,
-            add_generation_prompt=True,
-        )
-        prompts.append(prompt)
-
     print(
-        f"Math gate: {len(prompts)}/{len(_load_jsonl(path))} "
+        f"Math gate: {len(prompts)}/{len(all_rows)} "
         "teacher examples accepted"
     )
 
@@ -446,11 +450,12 @@ def train_math_to_instruct(
         param_dtype,
     )
 
+    # Frozen teacher: compute dtype (bf16) is enough, it is never updated.
     math_teacher = _freeze(
         _load_model(
             math_teacher_path,
             cfg.math_device,
-            param_dtype,
+            getattr(torch, cfg.dtype),
         )
     )
 
@@ -535,11 +540,12 @@ def train_safety_to_math(
     """I_r -> M_{r+1} with a fresh SafeSteer state."""
 
     # Load beginning-of-round Instruct.
+    # Frozen teacher: compute dtype (bf16) is enough, it is never updated.
     instruct_teacher = _freeze(
         _load_model(
             instruct_teacher_path,
             cfg.safety_teacher_device,
-            param_dtype,
+            getattr(torch, cfg.dtype),
         )
     )
 
@@ -737,7 +743,6 @@ def train(
 
     math_prompts = load_correct_math_prompts(
         math_teacher_data,
-        tokenizer,
     )
 
     safety_stream = PromptStream(

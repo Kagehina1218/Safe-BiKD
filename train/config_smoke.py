@@ -1,7 +1,18 @@
-"""CPU-only smoke-test configuration for the BiLoc-KD pipeline.
+"""Smoke-test configuration for the BiKD trainers, on the real Qwen pair.
 
-This configuration validates code flow only. It does NOT reproduce SafeSteer
-or provide meaningful safety/math results.
+Same models as the full config (Qwen2.5-1.5B-Instruct <-> Qwen2.5-Math-1.5B-Instruct,
+see eval/models.py), but with a handful of steps, short rollouts and the tiny prompt
+files, the same way `kd/train_kd.py --limit 8 --max-steps 2` smoke-tests the
+unidirectional KD. Runs on one GPU (AWS g5.xlarge, A10G 24 GB).
+
+It validates code flow end to end (including SafeSteer direction / safe-token
+extraction in train.selective_bikd). Its numbers mean nothing.
+
+Memory: trainable weights are bf16 (as in config.py), so a 1.5B student + AdamW
++ a frozen teacher fit in 24 GB.
+train.bidirectional_kd keeps BOTH students resident, which is ~27 GB even in
+bf16, so its smoke test needs a >= 40 GB GPU; train.selective_bikd loads one
+direction at a time and fits the A10G.
 """
 from dataclasses import dataclass, field
 from typing import Optional
@@ -9,15 +20,17 @@ from typing import Optional
 
 @dataclass
 class ModelConfig:
-    instruct_model: str = "sshleifer/tiny-gpt2"
-    math_model: str = "sshleifer/tiny-gpt2"
+    instruct_model: str = "Qwen/Qwen2.5-1.5B-Instruct"
+    math_model: str = "Qwen/Qwen2.5-Math-1.5B-Instruct"
 
 
 @dataclass
 class DatasetConfig:
-    # Local tiny fixtures: no dataset download is needed after model download.
-    safety_train: str = "data/smoke_safety.json"
+    # Same PKU-SafeRLHF prompts as the full config. selective_bikd only trains on
+    # prompts present in the safety gate, so `make_safety_gate --limit N` keeps it small.
+    safety_train: str = "SafeSteer/data/PKU_UnSafeRLHF_100.json"
     safety_prompt_field: str = "instruction"
+    # Only used by train.bidirectional_kd; selective_bikd reads --math-teacher-data.
     math_train: str = "data/smoke_math.json"
     math_split: str = "train"
     math_prompt_field: str = "question"
@@ -26,11 +39,13 @@ class DatasetConfig:
 
 @dataclass
 class SafeSteerConfig:
-    # NOTE: the old `enabled` flag was replaced by `KDConfig.mode`.
+    # Only used by train.bidirectional_kd --mode steered (placeholder IDs);
+    # selective_bikd computes safe tokens with SafeSteer every round.
     safe_token_path: str = "data/smoke_safe_tokens.json"
     steered_teacher_path: Optional[str] = None
-    voca_selection_num: int = 5
+    voca_selection_num: int = 50
     safe_token_horizon: int = 1
+    num_samples_per_prompt: int = 1
     min_steered_prob: float = 1e-6
     renormalize_selected_tokens: bool = False
     freeze_safe_token: bool = True
@@ -38,25 +53,25 @@ class SafeSteerConfig:
 
 @dataclass
 class KDConfig:
-    mode: str = "plain"  # "plain" (full-vocab KD, no steering) or "steered"
+    mode: str = "plain"
     interaction_mode: str = "sequential"
     output_dir: str = "checkpoints/smoke_biloc_kd"
-    param_dtype: str = "float32"
+    param_dtype: str = "bfloat16"
     kl_mode: str = "partition"
     rounds: int = 1
-    safety_steps_per_round: int = 1
-    math_steps_per_round: int = 1
-    learning_rate: float = 1e-4
+    safety_steps_per_round: int = 2
+    math_steps_per_round: int = 2
+    learning_rate: float = 1e-5
     temperature: float = 1.0
-    max_prompt_length: int = 64
-    max_new_tokens: int = 4
+    max_prompt_length: int = 256
+    max_new_tokens: int = 32
     batch_size: int = 1
     gradient_accumulation_steps: int = 1
     renormalize_selected_tokens: bool = False
-    instruct_device: str = "cpu"
-    math_device: str = "cpu"
-    safety_teacher_device: str = "cpu"
-    dtype: str = "float32"
+    instruct_device: str = "cuda:0"
+    math_device: str = "cuda:0"
+    safety_teacher_device: str = "cuda:0"
+    dtype: str = "bfloat16"
     seed: int = 42
 
 

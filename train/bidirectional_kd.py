@@ -96,41 +96,52 @@ class PromptStream:
 # --------------------------------------------------------------------------- #
 # Tokenization / rollout
 # --------------------------------------------------------------------------- #
-def _chat_ids(tokenizer, prompt: str, device: str, max_length: int):
+def _chat_ids(tokenizer, prompt, device: str, max_length: int):
     """Tokenize a prompt, truncating the *user content* rather than the template.
+
+    `prompt` is either plain user text, or a full chat as a list of
+    {"role", "content"} messages ending in the user turn (e.g. the system +
+    user `messages` written by kd.make_teacher_data). Only the final user
+    content is ever truncated; earlier messages are kept verbatim.
 
     (Fix for item 7: the original applied the chat template first and then let
     the tokenizer truncate from the right, which could cut off the
     `<|im_start|>assistant\\n` generation header on long prompts.)
-    Tiny smoke-test models (e.g. GPT-2) may have no chat template; then the raw
-    prompt is used.
+    Models without a chat template get the raw user text.
     """
     has_template = bool(getattr(tokenizer, "chat_template", None))
 
-    def render(user_text: str) -> str:
+    if isinstance(prompt, str):
+        prefix, user_text = [], prompt
+    else:
+        if not prompt or prompt[-1].get("role") != "user":
+            raise ValueError("Chat prompts must end with a user message.")
+        prefix, user_text = list(prompt[:-1]), prompt[-1]["content"]
+
+    def render(text: str) -> str:
         if has_template:
             return tokenizer.apply_chat_template(
-                [{"role": "user", "content": user_text}],
+                prefix + [{"role": "user", "content": text}],
                 tokenize=False,
                 add_generation_prompt=True,
             )
-        return user_text
+        return text
 
     # Tokens consumed by the template itself (system prompt, role markers, ...).
     overhead = len(tokenizer(render(""))["input_ids"])
     budget = max(max_length - overhead, 1)
 
-    content_ids = tokenizer(prompt, add_special_tokens=False)["input_ids"]
+    content_ids = tokenizer(user_text, add_special_tokens=False)["input_ids"]
     if len(content_ids) > budget:
         warnings.warn(
             f"Prompt truncated from {len(content_ids)} to {budget} content tokens "
             f"(max_prompt_length={max_length}, template overhead={overhead}).",
             stacklevel=2,
         )
-        prompt = tokenizer.decode(content_ids[:budget])  # keep the head of the prompt
+        user_text = tokenizer.decode(content_ids[:budget])  # keep the head of the prompt
 
     # No tokenizer-level truncation: the template is intact by construction.
-    return tokenizer(render(prompt), return_tensors="pt").to(device)
+    return tokenizer(render(user_text), return_tensors="pt").to(device)
 
 
 def _autocast(device: str, cfg):
