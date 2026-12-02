@@ -13,7 +13,8 @@ class ModelConfig:
 @dataclass
 class DatasetConfig:
     # Safety data: JSON/JSONL with an `instruction` field, matching SafeSteer.
-    safety_train: str = "data/PKU_UnSafeRLHF_100.json"
+    # Path is relative to the repo root (run as `python -m train.<script>` from there).
+    safety_train: str = "SafeSteer/data/PKU_UnSafeRLHF_100.json"
     safety_prompt_field: str = "instruction"
     # Math data can be a HF dataset name or a local JSON/JSONL file.
     math_train: str = "openai/gsm8k"
@@ -55,7 +56,9 @@ class KDConfig:
     # "round_frozen": both directions learn from frozen beginning-of-round peers.
     interaction_mode: str = "sequential"
     output_dir: str = "checkpoints/biloc_kd"
-    param_dtype: str = "float32"   # master-weight dtype of trainable models
+    # Weight dtype of the models being trained. bf16 so selective_bikd (one student +
+    # AdamW + a frozen teacher, ~16 GB) fits the 24 GB A10G on g5.xlarge; fp32 needs ~30 GB.
+    param_dtype: str = "bfloat16"
     kl_mode: str = "partition"     # steered mode only: partition | renormalized | selected_only
     rounds: int = 1
     safety_steps_per_round: int = 50
@@ -68,8 +71,9 @@ class KDConfig:
     gradient_accumulation_steps: int = 1
     # Keep False to match SafeSteer's selected-token loss convention.
     renormalize_selected_tokens: bool = False
+    # AWS g5.xlarge has a single A10G (cuda:0). On a multi-GPU box, move math to cuda:1.
     instruct_device: str = "cuda:0"
-    math_device: str = "cuda:1"
+    math_device: str = "cuda:0"
     safety_teacher_device: str = "cuda:0"
     dtype: str = "bfloat16"
     seed: int = 42
