@@ -90,6 +90,11 @@ class KDConfig:
     # Optional name suffix for a run variant (e.g. "anchor"): goes into the default output dir
     # and the Hub repo names, so variants never overwrite each other.
     run_tag: str = ""
+    # Plain mode only: which Instruct model teaches safety (and the anchor) to Math.
+    # "current" = the round-start Instruct_r (true co-distillation, as in selective_bikd);
+    # "original" = the untrained Instruct model in every round (behaviour before 2026-12-04).
+    # Identical in round 1.
+    safety_teacher: str = "current"
 
 
 @dataclass

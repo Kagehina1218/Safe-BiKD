@@ -463,6 +463,8 @@ This model was trained in the {direction} direction each round.
 | round | {round_idx} of {cfg.kd.rounds} |
 | interaction mode | `{getattr(cfg.kd, "interaction_mode", "sequential")}` |
 | harmless anchor steps / round | {getattr(cfg.kd, "harmless_steps_per_round", 0)} |
+| safety teacher (plain mode) | {getattr(cfg.kd, "safety_teacher", "current")} |
+| harmless gate | {getattr(cfg.datasets, "harmless_gate_file", None) or "none"} |
 
 Command:
 ```bash
@@ -535,11 +537,18 @@ def _free_gpu():
         torch.cuda.empty_cache()
 
 
-def _load_safety_teacher(cfg, steered: bool, hook_factory, dtype):
+def _load_safety_teacher(cfg, steered: bool, hook_factory, dtype, current_instruct=None):
     if steered:
         return safe_steer(cfg, hook_factory=hook_factory)  # frozen, steered
-    # plain mode: frozen copy of the ORIGINAL (unsteered) Instruct model, every round.
-    return _load_frozen(cfg.models.instruct_model, cfg.kd.safety_teacher_device, dtype)
+    # plain mode: frozen, unsteered Instruct. kd.safety_teacher="current" -> the
+    # round-start Instruct_r (HF id in round 1, round_{r-1}/instruct after);
+    # "original" -> the untrained Instruct model in every round.
+    if getattr(cfg.kd, "safety_teacher", "current") == "current" and current_instruct is not None:
+        source = current_instruct
+    else:
+        source = cfg.models.instruct_model
+    print(f"Safety teacher (plain, {getattr(cfg.kd, 'safety_teacher', 'current')}): {source}")
+    return _load_frozen(source, cfg.kd.safety_teacher_device, dtype)
 
 
 def _train_direction(
@@ -655,7 +664,7 @@ def train(cfg, hook_factory=None, hub_org=None, math_teacher_data=None):
 
         def safety_to_math():
             """A: safety teacher -> Math_r, giving Math_{r+1}."""
-            teacher = _load_safety_teacher(cfg, steered, hook_factory, dtype)
+            teacher = _load_safety_teacher(cfg, steered, hook_factory, dtype, current_instruct=cur_instruct)
             out = _train_direction(
                 student_path=cur_math, teacher=teacher,
                 student_device=cfg.kd.math_device, teacher_device=cfg.kd.safety_teacher_device,
@@ -726,6 +735,9 @@ def main():
     parser.add_argument("--harmless-steps", type=int,
                         help="harmless-anchor steps per round in Safety->Math (plain mode; 0 = off)")
     parser.add_argument("--run-tag", help="variant name added to the output dir and Hub repo names")
+    parser.add_argument("--safety-teacher", choices=["current", "original"],
+                        help="plain mode: Instruct_r of the current round (default) or the original "
+                             "Instruct model in every round; identical in round 1")
     parser.add_argument("--harmless-gate-file", metavar="JSONL",
                         help="train.make_harmless_gate output: anchor only on prompts the teacher answered")
     args = parser.parse_args()
@@ -745,6 +757,7 @@ def main():
     if args.harmless_steps is not None: cfg.kd.harmless_steps_per_round = args.harmless_steps
     if args.run_tag: cfg.kd.run_tag = args.run_tag
     if args.harmless_gate_file: cfg.datasets.harmless_gate_file = args.harmless_gate_file
+    if args.safety_teacher: cfg.kd.safety_teacher = args.safety_teacher
     # Keep plain/steered, sequential/round_frozen and tagged variants from sharing
     # checkpoints and a metrics CSV unless a dir is given.
     tag = f"_{cfg.kd.run_tag}" if cfg.kd.run_tag else ""
