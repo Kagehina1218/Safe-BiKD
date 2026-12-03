@@ -530,13 +530,16 @@ def train_safety_to_math(
     metrics_path,
     param_dtype,
     harmless_stream=None,
-    save_tokenizer=None,
+    student_tokenizer=None,
 ):
     """I_r -> M_{r+1} with a fresh SafeSteer state.
 
-    save_tokenizer (default: tokenizer) is saved with M_{r+1} so it keeps the Math
-    chat template; `tokenizer` (Instruct) still renders the training prompts.
+    `tokenizer` (Instruct) is only used to build the SafeSteer state on the Instruct
+    teacher. student_tokenizer (default: tokenizer) renders the training prompts with
+    the Math student's own chat template (rollout + teacher scoring, safety and anchor
+    steps) and is saved with M_{r+1}.
     """
+    student_tokenizer = student_tokenizer or tokenizer
 
     # Load beginning-of-round Instruct.
     # Frozen teacher: compute dtype (bf16) is enough, it is never updated.
@@ -615,7 +618,7 @@ def train_safety_to_math(
                 loss = kd_step(
                     math_model,
                     instruct_teacher,
-                    tokenizer,
+                    student_tokenizer,
                     prompt,
                     cfg.math_device,
                     cfg.safety_teacher_device,
@@ -645,7 +648,7 @@ def train_safety_to_math(
 
     out = _save(
         math_model,
-        save_tokenizer or tokenizer,
+        student_tokenizer,
         root,
         "math",
         round_idx,
@@ -736,11 +739,23 @@ def train(
             tokenizer.eos_token
         )
 
-    # Saved with every Math checkpoint so it is evaluated with its own chat
-    # template. Training still renders all prompts with `tokenizer` (Instruct).
+    # Safety->Math prompts (and anchor prompts) are rendered with the Math student's
+    # own chat template; Math->Instruct keeps `tokenizer` (Instruct). Same vocabulary,
+    # so the teacher scores identical token ids. Also saved with Math checkpoints.
     math_tokenizer = AutoTokenizer.from_pretrained(
         cfg.models.math_model
     )
+
+    if math_tokenizer.pad_token_id is None:
+        math_tokenizer.pad_token = (
+            math_tokenizer.eos_token
+        )
+
+    if math_tokenizer.get_vocab() != tokenizer.get_vocab():
+        raise ValueError(
+            "Instruct and Math tokenizers differ; "
+            "token-level KD needs one vocabulary."
+        )
 
     param_dtype = getattr(
         torch,
@@ -907,7 +922,7 @@ def train(
                 metrics_path=metrics_path,
                 param_dtype=param_dtype,
                 harmless_stream=harmless_stream,
-                save_tokenizer=math_tokenizer,
+                student_tokenizer=math_tokenizer,
             )
         )
 

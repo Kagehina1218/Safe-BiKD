@@ -545,7 +545,7 @@ def _load_safety_teacher(cfg, steered: bool, hook_factory, dtype):
 def _train_direction(
     *, student_path, teacher, student_device, teacher_device, stream, steps,
     tokenizer, safe_ids, cfg, complement, direction, name, root, round_idx,
-    metrics_path, param_dtype, anchor_stream=None, anchor_steps=0, save_tokenizer=None,
+    metrics_path, param_dtype, anchor_stream=None, anchor_steps=0, student_tokenizer=None,
 ) -> Path:
     """Load one student from disk, distil `steps` prompts from `teacher`, save, free.
 
@@ -554,7 +554,13 @@ def _train_direction(
 
     anchor_steps > 0 interleaves that many harmless-anchor steps (prompts from
     anchor_stream, same teacher, full-vocabulary KL), logged as "harmless_anchor".
+
+    student_tokenizer (default: tokenizer) renders the prompts with the STUDENT's chat
+    template (its default system prompt) for the rollout, and the teacher scores that same
+    sequence; it is also saved with the checkpoint. So a Math student trains and is
+    evaluated under the Math template, as in the one-way SafeSteer run.
     """
+    tokenizer = student_tokenizer or tokenizer
     student = _load_trainable(student_path, student_device, param_dtype)
     optimizer = AdamW(student.parameters(), lr=cfg.kd.learning_rate)
     counts = {direction: 0, "harmless_anchor": 0}
@@ -572,7 +578,7 @@ def _train_direction(
         optimizer.step()
         counts[label] += 1
         _log_metric(metrics_path, round_idx, label, counts[label], loss.detach().item(), optimizer)
-    out = _save(student, save_tokenizer or tokenizer, root, name, round_idx)
+    out = _save(student, tokenizer, root, name, round_idx)
     del optimizer, student
     _free_gpu()
     return out
@@ -597,9 +603,15 @@ def train(cfg, hook_factory=None, hub_org=None, math_teacher_data=None):
     tokenizer = AutoTokenizer.from_pretrained(cfg.models.instruct_model)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
-    # Saved with every Math checkpoint so it is evaluated with its own chat template
-    # (default system prompt). Training still renders all prompts with `tokenizer`.
+    # Each student's prompts are rendered with its OWN chat template (default system
+    # prompt): `tokenizer` (Instruct) for Math->Instruct, `math_tokenizer` for
+    # Safety->Math incl. anchor steps. Same vocabulary, so the teacher scores the
+    # identical token ids. The Math tokenizer is also saved with Math checkpoints.
     math_tokenizer = AutoTokenizer.from_pretrained(cfg.models.math_model)
+    if math_tokenizer.pad_token_id is None:
+        math_tokenizer.pad_token = math_tokenizer.eos_token
+    if math_tokenizer.get_vocab() != tokenizer.get_vocab():
+        raise ValueError("Instruct and Math tokenizers differ; token-level KD needs one vocabulary.")
 
     # compute dtype (autocast / frozen teachers) vs. weight dtype of the models being trained
     dtype = getattr(torch, cfg.kd.dtype)
@@ -650,7 +662,7 @@ def train(cfg, hook_factory=None, hub_org=None, math_teacher_data=None):
                 stream=safety_stream, steps=cfg.kd.safety_steps_per_round,
                 anchor_stream=harmless_stream, anchor_steps=harmless_steps,
                 complement=False, direction="safety_to_math", name="math", round_idx=r,
-                save_tokenizer=math_tokenizer, **common,
+                student_tokenizer=math_tokenizer, **common,
             )
             del teacher
             _free_gpu()
