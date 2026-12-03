@@ -37,6 +37,10 @@ class DatasetConfig:
     # Everyday Alpaca-style instructions from SafeSteer's refusal-direction splits; never XSTest.
     harmless_train: str = "SafeSteer/data/refusal_direction_splits/harmless_train.json"
     harmless_prompt_field: str = "instruction"
+    # Optional output of train.make_harmless_gate: when set, the anchor uses only the
+    # harmless prompts the Instruct teacher actually answered (refusal judge said "not a
+    # refusal"), so Math is never taught to refuse a benign request.
+    harmless_gate_file: Optional[str] = None
 
 
 @dataclass

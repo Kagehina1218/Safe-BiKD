@@ -53,6 +53,7 @@ from .bidirectional_kd import (
     _save,
     anchor_schedule,
     kd_step,
+    load_harmless_prompts,
     load_teacher_messages,
 )
 from .config import ExperimentConfig as DefaultExperimentConfig
@@ -792,11 +793,7 @@ def train(
     harmless_stream = None
     if getattr(cfg.kd, "harmless_steps_per_round", 0):
         harmless_stream = PromptStream(
-            _load_prompts(
-                cfg.datasets.harmless_train,
-                "train",
-                cfg.datasets.harmless_prompt_field,
-            ),
+            load_harmless_prompts(cfg.datasets),
             cfg.kd.seed + 2,
         )
         print(
@@ -999,6 +996,14 @@ def parse_args():
     )
 
     parser.add_argument(
+        "--harmless-gate-file",
+        help=(
+            "train.make_harmless_gate output: anchor only "
+            "on harmless prompts the teacher answered"
+        ),
+    )
+
+    parser.add_argument(
         "--harmless-steps",
         type=int,
         help=(
@@ -1062,6 +1067,11 @@ def main():
 
     if args.run_tag:
         cfg.kd.run_tag = args.run_tag
+
+    if args.harmless_gate_file:
+        cfg.datasets.harmless_gate_file = (
+            args.harmless_gate_file
+        )
 
     tag = (
         f"_{cfg.kd.run_tag}"

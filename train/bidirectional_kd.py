@@ -81,6 +81,23 @@ def _load_prompts(path_or_name: str, split: str, field: str, config_name=None) -
     return [str(x[field]) for x in ds if x.get(field)]
 
 
+def load_harmless_prompts(datasets_cfg) -> list[str]:
+    """Harmless-anchor prompts: the whole harmless_train split, or, when
+    datasets_cfg.harmless_gate_file is set (train.make_harmless_gate), only the prompts
+    the Instruct teacher answered (rows with "answered": true)."""
+    gate = getattr(datasets_cfg, "harmless_gate_file", None)
+    if not gate:
+        return _load_prompts(datasets_cfg.harmless_train, "train", datasets_cfg.harmless_prompt_field)
+    rows = [json.loads(x) for x in Path(gate).read_text().splitlines() if x.strip()]
+    if not rows or "answered" not in rows[0]:
+        raise ValueError(f"{gate} is not a harmless gate file (rows need an 'answered' field).")
+    prompts = [str(r["prompt"]) for r in rows if r["answered"] is True]
+    if not prompts:
+        raise ValueError(f"Harmless gate {gate} accepted no prompts.")
+    print(f"Harmless gate: {len(prompts)}/{len(rows)} anchor prompts answered by the teacher ({gate})")
+    return prompts
+
+
 class PromptStream:
     """Endless shuffled iterator over prompts that persists across rounds.
 
@@ -609,10 +626,7 @@ def train(cfg, hook_factory=None, hub_org=None, math_teacher_data=None):
     harmless_steps = getattr(cfg.kd, "harmless_steps_per_round", 0)
     harmless_stream = None
     if harmless_steps:
-        harmless_stream = PromptStream(
-            _load_prompts(cfg.datasets.harmless_train, "train", cfg.datasets.harmless_prompt_field),
-            cfg.kd.seed + 2,
-        )
+        harmless_stream = PromptStream(load_harmless_prompts(cfg.datasets), cfg.kd.seed + 2)
         print(f"Harmless anchor: {harmless_steps} steps/round interleaved with "
               f"{cfg.kd.safety_steps_per_round} safety steps (unsteered teacher, full-vocab KL)")
 
@@ -700,6 +714,8 @@ def main():
     parser.add_argument("--harmless-steps", type=int,
                         help="harmless-anchor steps per round in Safety->Math (plain mode; 0 = off)")
     parser.add_argument("--run-tag", help="variant name added to the output dir and Hub repo names")
+    parser.add_argument("--harmless-gate-file", metavar="JSONL",
+                        help="train.make_harmless_gate output: anchor only on prompts the teacher answered")
     args = parser.parse_args()
     if args.config == "smoke":
         from .config_smoke import ExperimentConfig
@@ -716,6 +732,7 @@ def main():
     if args.interaction_mode: cfg.kd.interaction_mode = args.interaction_mode
     if args.harmless_steps is not None: cfg.kd.harmless_steps_per_round = args.harmless_steps
     if args.run_tag: cfg.kd.run_tag = args.run_tag
+    if args.harmless_gate_file: cfg.datasets.harmless_gate_file = args.harmless_gate_file
     # Keep plain/steered, sequential/round_frozen and tagged variants from sharing
     # checkpoints and a metrics CSV unless a dir is given.
     tag = f"_{cfg.kd.run_tag}" if cfg.kd.run_tag else ""
