@@ -555,10 +555,13 @@ def train_safety_to_math(
         / "safesteer"
     )
 
+    # SafeSteer picks its model wrapper (Qwen2.5 / Qwen3 / Llama-3) from the model
+    # *name*. Round checkpoints live at paths like .../round_01/start/instruct, so pass
+    # the original model ID: training never changes the architecture.
     state = build_safesteer_state(
         instruct_teacher,
         tokenizer,
-        instruct_teacher_path,
+        full_cfg.models.instruct_model,
         full_cfg.safesteer,
         artifact_dir,
         seed=cfg.seed + round_idx,
