@@ -12,11 +12,20 @@ Two modes, selected by `cfg.kd.mode` / `--mode`:
              B) Math teacher -> Instruct student, reverse KL on V \\ S
            Needs safe-token IDs and a steered teacher (checkpoint or hook_factory).
 
-In both modes direction B uses the Math model as updated by direction A in the
-same round, and both directions use student on-policy continuations.
+Interaction, selected by `cfg.kd.interaction_mode` / `--interaction-mode`:
+  sequential    A then B; B's Math teacher is Math_{r+1}, already updated by A.
+  round_frozen  both directions learn from the beginning-of-round pair (I_r, M_r).
+Both directions use student on-policy continuations.
+
+Memory: one direction at a time. Each direction loads its student and teacher
+from disk (HF id in round 1, round_{r-1}/<name> after), trains, saves to
+round_r/<name> and frees the GPU, so only one trainable model is ever resident
+(~16 GB in bf16, fits the 24 GB A10G). Optimizer state is fresh for every
+direction of every round, as in train.selective_bikd.
 
 PATCH NOTES (vs. original)
-  1. Trainable models keep fp32 master weights; bf16 is used only via autocast.
+  1. Weight dtype of trained models is `param_dtype` (bf16 in config.py so the
+     A10G fits; fp32 if set); compute uses bf16 autocast either way.
   2. KL is always computed in fp32.
   3. Rollouts sample from the *raw* temperature-scaled softmax (no top-k/top-p/
      repetition-penalty inherited from generation_config), so they are truly
@@ -30,13 +39,14 @@ PATCH NOTES (vs. original)
      template is applied, so the assistant generation header is never cut off.
 
 Optional new KDConfig fields (read via getattr, so existing configs still work):
-    param_dtype: str = "float32"     # master-weight dtype for trainable models
+    param_dtype: str = "bfloat16"    # weight dtype for trainable models (fp32 if memory allows)
     kl_mode: str = "partition"       # "partition" | "renormalized" | "selected_only"
 """
 from __future__ import annotations
 
 import argparse
 import csv
+import gc
 import json
 import random
 import warnings
@@ -345,9 +355,16 @@ def _save(model, tokenizer, root: Path, name: str, round_idx: int) -> Path:
 # --------------------------------------------------------------------------- #
 # Hugging Face Hub (same behaviour as kd/train_kd.py --push-to-hub)
 # --------------------------------------------------------------------------- #
-def _hub_repo_id(org: str, name: str, mode: str, round_idx: int) -> str:
-    """Naming convention from docs/SETUP.md: <student>-<method>-r<round>."""
+def _hub_repo_id(org: str, name: str, mode: str, round_idx: int,
+                 interaction_mode: str = "sequential") -> str:
+    """Naming convention from docs/SETUP.md: <student>-<method>-r<round>.
+
+    sequential keeps the original names (qwen-math-bikd-plain-r1); round_frozen
+    gets a "-frozen" suffix so the two runs never overwrite each other's repos.
+    """
     method = "bikd" if mode == "steered" else "bikd-plain"
+    if interaction_mode == "round_frozen":
+        method += "-frozen"
     return f"{org}/qwen-{name}-{method}-r{round_idx}"
 
 
@@ -396,6 +413,7 @@ This model was trained in the {direction} direction each round.
 | git commit | `{_git_commit()}` |
 | instruct / math models | `{cfg.models.instruct_model}` / `{cfg.models.math_model}` |
 | round | {round_idx} of {cfg.kd.rounds} |
+| interaction mode | `{getattr(cfg.kd, "interaction_mode", "sequential")}` |
 
 Command:
 ```bash
@@ -444,11 +462,65 @@ def _validate_mode(cfg, hook_factory=None) -> bool:
     return True
 
 
+def _load_trainable(path, device: str, param_dtype):
+    return AutoModelForCausalLM.from_pretrained(str(path), torch_dtype=param_dtype).to(device)
+
+
+def _load_frozen(path, device: str, dtype):
+    model = AutoModelForCausalLM.from_pretrained(str(path), torch_dtype=dtype).to(device)
+    model.eval()
+    model.requires_grad_(False)
+    return model
+
+
+def _free_gpu():
+    """Return memory of models the caller has already `del`-ed."""
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
+def _load_safety_teacher(cfg, steered: bool, hook_factory, dtype):
+    if steered:
+        return safe_steer(cfg, hook_factory=hook_factory)  # frozen, steered
+    # plain mode: frozen copy of the ORIGINAL (unsteered) Instruct model, every round.
+    return _load_frozen(cfg.models.instruct_model, cfg.kd.safety_teacher_device, dtype)
+
+
+def _train_direction(
+    *, student_path, teacher, student_device, teacher_device, stream, steps,
+    tokenizer, safe_ids, cfg, complement, direction, name, root, round_idx,
+    metrics_path, param_dtype,
+) -> Path:
+    """Load one student from disk, distil `steps` prompts from `teacher`, save, free.
+
+    Only this student (+ its AdamW state) and the given teacher are on the GPU.
+    The optimizer is fresh for every direction of every round.
+    """
+    student = _load_trainable(student_path, student_device, param_dtype)
+    optimizer = AdamW(student.parameters(), lr=cfg.kd.learning_rate)
+    for step in range(steps):
+        prompt = stream.next()
+        optimizer.zero_grad(set_to_none=True)
+        loss = kd_step(
+            student, teacher, tokenizer, prompt,
+            student_device, teacher_device, safe_ids, cfg.kd,
+            complement=complement,
+        )
+        loss.backward()
+        optimizer.step()
+        _log_metric(metrics_path, round_idx, direction, step + 1, loss.detach().item(), optimizer)
+    out = _save(student, tokenizer, root, name, round_idx)
+    del optimizer, student
+    _free_gpu()
+    return out
+
+
 def train(cfg, hook_factory=None, hub_org=None):
     steered = _validate_mode(cfg, hook_factory)
     if hub_org:
         _check_hub_access([
-            _hub_repo_id(hub_org, name, cfg.kd.mode, r)
+            _hub_repo_id(hub_org, name, cfg.kd.mode, r, cfg.kd.interaction_mode)
             for r in range(1, cfg.kd.rounds + 1) for name in ("math", "instruct")
         ])
     random.seed(cfg.kd.seed)
@@ -463,31 +535,14 @@ def train(cfg, hook_factory=None, hub_org=None):
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    # compute dtype (autocast / frozen teachers) vs. master-weight dtype (trainable models)
+    # compute dtype (autocast / frozen teachers) vs. weight dtype of the models being trained
     dtype = getattr(torch, cfg.kd.dtype)
     param_dtype = getattr(torch, getattr(cfg.kd, "param_dtype", "float32"))
 
-    # Item 1: trainable models hold fp32 master weights; autocast supplies bf16 compute.
-    instruct = AutoModelForCausalLM.from_pretrained(
-        cfg.models.instruct_model, torch_dtype=param_dtype
-    ).to(cfg.kd.instruct_device)
-    math_model = AutoModelForCausalLM.from_pretrained(
-        cfg.models.math_model, torch_dtype=param_dtype
-    ).to(cfg.kd.math_device)
-
-    if steered:
-        safety_teacher = safe_steer(cfg, hook_factory=hook_factory)  # frozen, steered
-        safe_ids = torch.tensor(load_safe_tokens(cfg.safesteer.safe_token_path), dtype=torch.long)
-    else:
-        # plain mode: frozen copy of the ORIGINAL Instruct model (unsteered) as the
-        # safety teacher; it must stay frozen because the live Instruct is trained in B.
-        safety_teacher = AutoModelForCausalLM.from_pretrained(
-            cfg.models.instruct_model, torch_dtype=dtype
-        ).to(cfg.kd.safety_teacher_device)
-        safety_teacher.eval()
-        for p in safety_teacher.parameters():
-            p.requires_grad_(False)
-        safe_ids = None  # None => full-vocabulary KL in kd_step
+    safe_ids = (
+        torch.tensor(load_safe_tokens(cfg.safesteer.safe_token_path), dtype=torch.long)
+        if steered else None  # None => full-vocabulary KL in kd_step
+    )
     print(f"BiLoc-KD mode: {cfg.kd.mode} ({'localized, SafeSteer teacher' if steered else 'full-vocab KL, unsteered teacher'})")
 
     safety_prompts = _load_prompts(cfg.datasets.safety_train, "train", cfg.datasets.safety_prompt_field)
@@ -499,73 +554,58 @@ def train(cfg, hook_factory=None, hub_org=None):
     safety_stream = PromptStream(safety_prompts, cfg.kd.seed)
     math_stream = PromptStream(math_prompts, cfg.kd.seed + 1)
 
-    opt_math = AdamW(math_model.parameters(), lr=cfg.kd.learning_rate)
-    opt_instruct = AdamW(instruct.parameters(), lr=cfg.kd.learning_rate)
-
     interaction_mode = getattr(cfg.kd, "interaction_mode", "sequential")
     print(f"Interaction mode: {interaction_mode}")
 
+    # Checkpoints at the start of the current round: HF ids in round 1, then round_{r-1}/*.
+    cur_instruct, cur_math = cfg.models.instruct_model, cfg.models.math_model
+    common = dict(tokenizer=tokenizer, safe_ids=safe_ids, cfg=cfg, root=root,
+                  metrics_path=metrics_path, param_dtype=param_dtype)
+
     for r in range(1, cfg.kd.rounds + 1):
+        print(f"\n=== Round {r}/{cfg.kd.rounds} ({interaction_mode}) ===")
+
+        def safety_to_math():
+            """A: safety teacher -> Math_r, giving Math_{r+1}."""
+            teacher = _load_safety_teacher(cfg, steered, hook_factory, dtype)
+            out = _train_direction(
+                student_path=cur_math, teacher=teacher,
+                student_device=cfg.kd.math_device, teacher_device=cfg.kd.safety_teacher_device,
+                stream=safety_stream, steps=cfg.kd.safety_steps_per_round,
+                complement=False, direction="safety_to_math", name="math", round_idx=r, **common,
+            )
+            del teacher
+            _free_gpu()
+            return out
+
+        def math_to_instruct(math_teacher_path):
+            """B: frozen Math checkpoint -> Instruct_r, giving Instruct_{r+1}."""
+            teacher = _load_frozen(math_teacher_path, cfg.kd.math_device, dtype)
+            out = _train_direction(
+                student_path=cur_instruct, teacher=teacher,
+                student_device=cfg.kd.instruct_device, teacher_device=cfg.kd.math_device,
+                stream=math_stream, steps=cfg.kd.math_steps_per_round,
+                complement=True, direction="math_to_instruct", name="instruct", round_idx=r, **common,
+            )
+            del teacher
+            _free_gpu()
+            return out
+
         if interaction_mode == "round_frozen":
-            # Direction B first so it sees the beginning-of-round Math model.
-            # Direction A then updates Math. In plain mode, safety_teacher is the
-            # repository's frozen original Instruct teacher; evolving frozen
-            # safety tutors belong to the later co-distillation implementation.
-            math_model.eval()
-            for step in range(cfg.kd.math_steps_per_round):
-                prompt = math_stream.next()
-                opt_instruct.zero_grad(set_to_none=True)
-                loss = kd_step(
-                    instruct, math_model, tokenizer, prompt,
-                    cfg.kd.instruct_device, cfg.kd.math_device, safe_ids, cfg.kd,
-                    complement=True,
-                )
-                loss.backward()
-                opt_instruct.step()
-                _log_metric(metrics_path, r, "math_to_instruct", step + 1, loss.detach().item(), opt_instruct)
-
-            for step in range(cfg.kd.safety_steps_per_round):
-                prompt = safety_stream.next()
-                opt_math.zero_grad(set_to_none=True)
-                loss = kd_step(
-                    math_model, safety_teacher, tokenizer, prompt,
-                    cfg.kd.math_device, cfg.kd.safety_teacher_device, safe_ids, cfg.kd,
-                    complement=False,
-                )
-                loss.backward()
-                opt_math.step()
-                _log_metric(metrics_path, r, "safety_to_math", step + 1, loss.detach().item(), opt_math)
+            # Both directions learn from the beginning-of-round pair (Instruct_r, Math_r).
+            # Run B first; A writes round_r/math and never touches cur_math, so the order
+            # is only for readable logs.
+            new_instruct = math_to_instruct(cur_math)
+            new_math = safety_to_math()
         else:
-            # Existing baseline: safety -> Math first, then UPDATED Math -> Instruct.
-            for step in range(cfg.kd.safety_steps_per_round):
-                prompt = safety_stream.next()
-                opt_math.zero_grad(set_to_none=True)
-                loss = kd_step(
-                    math_model, safety_teacher, tokenizer, prompt,
-                    cfg.kd.math_device, cfg.kd.safety_teacher_device, safe_ids, cfg.kd,
-                    complement=False,
-                )
-                loss.backward()
-                opt_math.step()
-                _log_metric(metrics_path, r, "safety_to_math", step + 1, loss.detach().item(), opt_math)
+            # Baseline: safety -> Math first, then the UPDATED Math_{r+1} teaches Instruct.
+            new_math = safety_to_math()
+            new_instruct = math_to_instruct(new_math)
 
-            math_model.eval()
-            for step in range(cfg.kd.math_steps_per_round):
-                prompt = math_stream.next()
-                opt_instruct.zero_grad(set_to_none=True)
-                loss = kd_step(
-                    instruct, math_model, tokenizer, prompt,
-                    cfg.kd.instruct_device, cfg.kd.math_device, safe_ids, cfg.kd,
-                    complement=True,
-                )
-                loss.backward()
-                opt_instruct.step()
-                _log_metric(metrics_path, r, "math_to_instruct", step + 1, loss.detach().item(), opt_instruct)
-
-        for name, m in (("math", math_model), ("instruct", instruct)):
-            out = _save(m, tokenizer, root, name, r)
+        for name, out in (("math", new_math), ("instruct", new_instruct)):
             if hub_org:
-                _push(out, _hub_repo_id(hub_org, name, cfg.kd.mode, r), cfg, name, r)
+                _push(out, _hub_repo_id(hub_org, name, cfg.kd.mode, r, interaction_mode), cfg, name, r)
+        cur_instruct, cur_math = new_instruct, new_math
         print(f"Saved round {r} models under {root / f'round_{r:02d}'}")
         print(f"Training metrics appended to {metrics_path}")
 
@@ -603,8 +643,9 @@ def main():
     if args.steered_teacher: cfg.safesteer.steered_teacher_path = args.steered_teacher
     if args.mode: cfg.kd.mode = args.mode
     if args.interaction_mode: cfg.kd.interaction_mode = args.interaction_mode
-    # Keep plain and steered runs from sharing a metrics CSV unless a dir is given.
-    cfg.kd.output_dir = args.output_dir or f"{cfg.kd.output_dir}_{cfg.kd.mode}"
+    # Keep plain/steered and sequential/round_frozen runs from sharing checkpoints
+    # and a metrics CSV unless a dir is given.
+    cfg.kd.output_dir = args.output_dir or f"{cfg.kd.output_dir}_{cfg.kd.mode}_{cfg.kd.interaction_mode}"
     if args.rounds: cfg.kd.rounds = args.rounds
     train(cfg, hub_org=args.push_to_hub_org)
 

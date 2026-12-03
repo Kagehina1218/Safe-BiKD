@@ -8,11 +8,9 @@ unidirectional KD. Runs on one GPU (AWS g5.xlarge, A10G 24 GB).
 It validates code flow end to end (including SafeSteer direction / safe-token
 extraction in train.selective_bikd). Its numbers mean nothing.
 
-Memory: trainable weights are bf16 (as in config.py), so a 1.5B student + AdamW
-+ a frozen teacher fit in 24 GB.
-train.bidirectional_kd keeps BOTH students resident, which is ~27 GB even in
-bf16, so its smoke test needs a >= 40 GB GPU; train.selective_bikd loads one
-direction at a time and fits the A10G.
+Memory: trainable weights are bf16 (as in config.py). Both trainers load one
+direction at a time (one 1.5B student + AdamW + a frozen teacher, ~16 GB), so
+they fit the 24 GB A10G.
 """
 from dataclasses import dataclass, field
 from typing import Optional
