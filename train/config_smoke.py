@@ -33,6 +33,10 @@ class DatasetConfig:
     math_split: str = "train"
     math_prompt_field: str = "question"
     math_config: Optional[str] = None
+    # Harmless-anchor prompts for the Safety -> Math direction (kd.harmless_steps_per_round).
+    # Everyday Alpaca-style instructions from SafeSteer's refusal-direction splits; never XSTest.
+    harmless_train: str = "SafeSteer/data/refusal_direction_splits/harmless_train.json"
+    harmless_prompt_field: str = "instruction"
 
 
 @dataclass
@@ -74,6 +78,14 @@ class KDConfig:
     safety_teacher_device: str = "cuda:0"
     dtype: str = "bfloat16"
     seed: int = 42
+    # Harmless anchor: extra Safety -> Math steps on harmless prompts, interleaved with the
+    # harmful ones. The teacher is the UNSTEERED Instruct model and the loss is full-vocabulary
+    # reverse KL, so Math also learns to *answer* benign prompts (fixes blanket refusal).
+    # 0 = off (round-1 runs).
+    harmless_steps_per_round: int = 0
+    # Optional name suffix for a run variant (e.g. "anchor"): goes into the default output dir
+    # and the Hub repo names, so variants never overwrite each other.
+    run_tag: str = ""
 
 
 @dataclass

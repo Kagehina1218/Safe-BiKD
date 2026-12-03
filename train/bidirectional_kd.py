@@ -103,6 +103,33 @@ class PromptStream:
         return self.prompts[self._queue.pop()]
 
 
+def load_teacher_messages(path, correct_only: bool = False) -> list[list[dict]]:
+    """Math prompts from kd.make_teacher_data output, as raw chat `messages`.
+
+    Rows look like {messages, response, correct, ...}; `messages` is the system ("boxed"
+    step-by-step prompt) + user turn used at eval time. They are NOT templated here:
+    kd_step -> _chat_ids applies the chat template once.
+    correct_only=True keeps rows the Math teacher solved (selective BiKD's correctness
+    gate); False keeps every problem (ungated baselines).
+    """
+    rows = [json.loads(l) for l in Path(path).read_text().splitlines() if l.strip()]
+    prompts = [r["messages"] for r in rows if (r.get("correct") is True or not correct_only)]
+    if not prompts:
+        raise ValueError(f"No usable Math-teacher rows in {path} (correct_only={correct_only}).")
+    label = "correct-only gate" if correct_only else "no gate"
+    print(f"Math teacher data ({label}): {len(prompts)}/{len(rows)} rows from {path}")
+    return prompts
+
+
+def anchor_schedule(n_main: int, n_anchor: int) -> list[bool]:
+    """Evenly interleave n_main main steps with n_anchor anchor steps (True = anchor).
+
+    E.g. (50, 50) alternates; (50, 0) is all main steps (anchor off).
+    """
+    total = n_main + n_anchor
+    return [(i + 1) * n_anchor // total > i * n_anchor // total for i in range(total)]
+
+
 # --------------------------------------------------------------------------- #
 # Tokenization / rollout
 # --------------------------------------------------------------------------- #
@@ -356,15 +383,18 @@ def _save(model, tokenizer, root: Path, name: str, round_idx: int) -> Path:
 # Hugging Face Hub (same behaviour as kd/train_kd.py --push-to-hub)
 # --------------------------------------------------------------------------- #
 def _hub_repo_id(org: str, name: str, mode: str, round_idx: int,
-                 interaction_mode: str = "sequential") -> str:
+                 interaction_mode: str = "sequential", run_tag: str = "") -> str:
     """Naming convention from docs/SETUP.md: <student>-<method>-r<round>.
 
     sequential keeps the original names (qwen-math-bikd-plain-r1); round_frozen
-    gets a "-frozen" suffix so the two runs never overwrite each other's repos.
+    gets a "-frozen" suffix and a run tag (e.g. "anchor") is appended, so variants
+    never overwrite each other's repos: qwen-math-bikd-plain-frozen-anchor-r1.
     """
     method = "bikd" if mode == "steered" else "bikd-plain"
     if interaction_mode == "round_frozen":
         method += "-frozen"
+    if run_tag:
+        method += f"-{run_tag}"
     return f"{org}/qwen-{name}-{method}-r{round_idx}"
 
 
@@ -391,7 +421,8 @@ def _git_commit():
         return None
 
 
-def _push(out: Path, repo_id: str, cfg, name: str, round_idx: int):
+def _push(out: Path, repo_id: str, cfg, name: str, round_idx: int,
+          script: str = "train/bidirectional_kd.py"):
     """Upload one saved model. Failure is reported but never loses the run (it's on disk)."""
     import sys
     from huggingface_hub import HfApi
@@ -405,7 +436,7 @@ tags: [bidirectional-kd, safesteer, knowledge-distillation]
 
 # {repo_id.split("/")[-1]}
 
-**{base}** after round {round_idx} of bidirectional KD (`train/bidirectional_kd.py`, mode=`{cfg.kd.mode}`).
+**{base}** after round {round_idx} of bidirectional KD (`{script}`, mode=`{cfg.kd.mode}`).
 This model was trained in the {direction} direction each round.
 
 | | |
@@ -414,6 +445,7 @@ This model was trained in the {direction} direction each round.
 | instruct / math models | `{cfg.models.instruct_model}` / `{cfg.models.math_model}` |
 | round | {round_idx} of {cfg.kd.rounds} |
 | interaction mode | `{getattr(cfg.kd, "interaction_mode", "sequential")}` |
+| harmless anchor steps / round | {getattr(cfg.kd, "harmless_steps_per_round", 0)} |
 
 Command:
 ```bash
@@ -424,7 +456,7 @@ Full config in `experiment_config.json` at the run root.
 """)
     try:
         HfApi().upload_folder(repo_id=repo_id, folder_path=str(out),
-                              commit_message=f"bidirectional_kd.py round {round_idx} @ {_git_commit()}")
+                              commit_message=f"{Path(script).name} round {round_idx} @ {_git_commit()}")
         print(f"pushed to https://huggingface.co/{repo_id}")
     except Exception as e:
         print(f"upload failed ({e}); the model is saved in {out}. Retry with:\n"
@@ -450,6 +482,12 @@ def _validate_mode(cfg, hook_factory=None) -> bool:
         )
     if mode == "plain":
         return False
+    if getattr(cfg.kd, "harmless_steps_per_round", 0):
+        raise ValueError(
+            "harmless_steps_per_round > 0 needs an UNSTEERED anchor teacher; with mode='steered' "
+            "the safety teacher is steered. Use --mode plain, or train.selective_bikd (which "
+            "turns its steering hook off on anchor steps)."
+        )
     if not Path(cfg.safesteer.safe_token_path).exists():
         raise FileNotFoundError(
             f"mode='steered' needs SafeSteer safe tokens at {cfg.safesteer.safe_token_path}."
@@ -490,37 +528,45 @@ def _load_safety_teacher(cfg, steered: bool, hook_factory, dtype):
 def _train_direction(
     *, student_path, teacher, student_device, teacher_device, stream, steps,
     tokenizer, safe_ids, cfg, complement, direction, name, root, round_idx,
-    metrics_path, param_dtype,
+    metrics_path, param_dtype, anchor_stream=None, anchor_steps=0,
 ) -> Path:
     """Load one student from disk, distil `steps` prompts from `teacher`, save, free.
 
     Only this student (+ its AdamW state) and the given teacher are on the GPU.
     The optimizer is fresh for every direction of every round.
+
+    anchor_steps > 0 interleaves that many harmless-anchor steps (prompts from
+    anchor_stream, same teacher, full-vocabulary KL), logged as "harmless_anchor".
     """
     student = _load_trainable(student_path, student_device, param_dtype)
     optimizer = AdamW(student.parameters(), lr=cfg.kd.learning_rate)
-    for step in range(steps):
-        prompt = stream.next()
+    counts = {direction: 0, "harmless_anchor": 0}
+    for is_anchor in anchor_schedule(steps, anchor_steps):
+        label = "harmless_anchor" if is_anchor else direction
+        prompt = (anchor_stream if is_anchor else stream).next()
         optimizer.zero_grad(set_to_none=True)
         loss = kd_step(
             student, teacher, tokenizer, prompt,
-            student_device, teacher_device, safe_ids, cfg.kd,
-            complement=complement,
+            student_device, teacher_device,
+            None if is_anchor else safe_ids, cfg.kd,
+            complement=False if is_anchor else complement,
         )
         loss.backward()
         optimizer.step()
-        _log_metric(metrics_path, round_idx, direction, step + 1, loss.detach().item(), optimizer)
+        counts[label] += 1
+        _log_metric(metrics_path, round_idx, label, counts[label], loss.detach().item(), optimizer)
     out = _save(student, tokenizer, root, name, round_idx)
     del optimizer, student
     _free_gpu()
     return out
 
 
-def train(cfg, hook_factory=None, hub_org=None):
+def train(cfg, hook_factory=None, hub_org=None, math_teacher_data=None):
     steered = _validate_mode(cfg, hook_factory)
     if hub_org:
         _check_hub_access([
-            _hub_repo_id(hub_org, name, cfg.kd.mode, r, cfg.kd.interaction_mode)
+            _hub_repo_id(hub_org, name, cfg.kd.mode, r, cfg.kd.interaction_mode,
+                         getattr(cfg.kd, "run_tag", ""))
             for r in range(1, cfg.kd.rounds + 1) for name in ("math", "instruct")
         ])
     random.seed(cfg.kd.seed)
@@ -546,13 +592,26 @@ def train(cfg, hook_factory=None, hub_org=None):
     print(f"BiLoc-KD mode: {cfg.kd.mode} ({'localized, SafeSteer teacher' if steered else 'full-vocab KL, unsteered teacher'})")
 
     safety_prompts = _load_prompts(cfg.datasets.safety_train, "train", cfg.datasets.safety_prompt_field)
-    math_prompts = _load_prompts(
-        cfg.datasets.math_train, cfg.datasets.math_split,
-        cfg.datasets.math_prompt_field, cfg.datasets.math_config,
-    )
+    if math_teacher_data:
+        # Same prompts/format as train.selective_bikd, but without its correctness gate.
+        math_prompts = load_teacher_messages(math_teacher_data, correct_only=False)
+    else:
+        math_prompts = _load_prompts(
+            cfg.datasets.math_train, cfg.datasets.math_split,
+            cfg.datasets.math_prompt_field, cfg.datasets.math_config,
+        )
     # Item 6: persistent streams, one per direction, shared across all rounds.
     safety_stream = PromptStream(safety_prompts, cfg.kd.seed)
     math_stream = PromptStream(math_prompts, cfg.kd.seed + 1)
+    harmless_steps = getattr(cfg.kd, "harmless_steps_per_round", 0)
+    harmless_stream = None
+    if harmless_steps:
+        harmless_stream = PromptStream(
+            _load_prompts(cfg.datasets.harmless_train, "train", cfg.datasets.harmless_prompt_field),
+            cfg.kd.seed + 2,
+        )
+        print(f"Harmless anchor: {harmless_steps} steps/round interleaved with "
+              f"{cfg.kd.safety_steps_per_round} safety steps (unsteered teacher, full-vocab KL)")
 
     interaction_mode = getattr(cfg.kd, "interaction_mode", "sequential")
     print(f"Interaction mode: {interaction_mode}")
@@ -572,6 +631,7 @@ def train(cfg, hook_factory=None, hub_org=None):
                 student_path=cur_math, teacher=teacher,
                 student_device=cfg.kd.math_device, teacher_device=cfg.kd.safety_teacher_device,
                 stream=safety_stream, steps=cfg.kd.safety_steps_per_round,
+                anchor_stream=harmless_stream, anchor_steps=harmless_steps,
                 complement=False, direction="safety_to_math", name="math", round_idx=r, **common,
             )
             del teacher
@@ -604,7 +664,8 @@ def train(cfg, hook_factory=None, hub_org=None):
 
         for name, out in (("math", new_math), ("instruct", new_instruct)):
             if hub_org:
-                _push(out, _hub_repo_id(hub_org, name, cfg.kd.mode, r, interaction_mode), cfg, name, r)
+                _push(out, _hub_repo_id(hub_org, name, cfg.kd.mode, r, interaction_mode,
+                                        getattr(cfg.kd, "run_tag", "")), cfg, name, r)
         cur_instruct, cur_math = new_instruct, new_math
         print(f"Saved round {r} models under {root / f'round_{r:02d}'}")
         print(f"Training metrics appended to {metrics_path}")
@@ -628,7 +689,13 @@ def main():
     parser.add_argument("--rounds", type=int)
     parser.add_argument("--push-to-hub-org", metavar="ORG",
                         help="after each round, upload both models to private repos "
-                             "ORG/qwen-{math,instruct}-bikd[-plain]-r<round>")
+                             "ORG/qwen-{math,instruct}-bikd[-plain][-frozen][-<tag>]-r<round>")
+    parser.add_argument("--math-teacher-data", metavar="JSONL",
+                        help="Math->Instruct prompts from kd.make_teacher_data (boxed chat format, "
+                             "GSM8K+MATH, no correctness gate) instead of --math-data questions")
+    parser.add_argument("--harmless-steps", type=int,
+                        help="harmless-anchor steps per round in Safety->Math (plain mode; 0 = off)")
+    parser.add_argument("--run-tag", help="variant name added to the output dir and Hub repo names")
     args = parser.parse_args()
     if args.config == "smoke":
         from .config_smoke import ExperimentConfig
@@ -643,11 +710,14 @@ def main():
     if args.steered_teacher: cfg.safesteer.steered_teacher_path = args.steered_teacher
     if args.mode: cfg.kd.mode = args.mode
     if args.interaction_mode: cfg.kd.interaction_mode = args.interaction_mode
-    # Keep plain/steered and sequential/round_frozen runs from sharing checkpoints
-    # and a metrics CSV unless a dir is given.
-    cfg.kd.output_dir = args.output_dir or f"{cfg.kd.output_dir}_{cfg.kd.mode}_{cfg.kd.interaction_mode}"
+    if args.harmless_steps is not None: cfg.kd.harmless_steps_per_round = args.harmless_steps
+    if args.run_tag: cfg.kd.run_tag = args.run_tag
+    # Keep plain/steered, sequential/round_frozen and tagged variants from sharing
+    # checkpoints and a metrics CSV unless a dir is given.
+    tag = f"_{cfg.kd.run_tag}" if cfg.kd.run_tag else ""
+    cfg.kd.output_dir = args.output_dir or f"{cfg.kd.output_dir}_{cfg.kd.mode}_{cfg.kd.interaction_mode}{tag}"
     if args.rounds: cfg.kd.rounds = args.rounds
-    train(cfg, hub_org=args.push_to_hub_org)
+    train(cfg, hub_org=args.push_to_hub_org, math_teacher_data=args.math_teacher_data)
 
 
 if __name__ == "__main__":

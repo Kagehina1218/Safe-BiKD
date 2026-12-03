@@ -45,11 +45,15 @@ from utils.select_safe_tokens_via_activation import get_safe_tokens  # noqa: E40
 
 from .bidirectional_kd import (
     PromptStream,
+    _check_hub_access,
     _init_metrics_csv,
     _load_prompts,
     _log_metric,
+    _push,
     _save,
+    anchor_schedule,
     kd_step,
+    load_teacher_messages,
 )
 from .config import ExperimentConfig as DefaultExperimentConfig
 
@@ -115,31 +119,13 @@ def _load_jsonl(path):
 
 
 def load_correct_math_prompts(path):
-    """Keep only Math-teacher solutions graded correct.
+    """Keep only Math-teacher solutions graded correct (the correctness gate).
 
     Returns the raw chat `messages` (system + user, as written by
     kd.make_teacher_data). They are NOT templated here: kd_step -> _chat_ids
     applies the chat template exactly once.
     """
-    all_rows = _load_jsonl(path)
-
-    prompts = [
-        row["messages"]
-        for row in all_rows
-        if row.get("correct") is True
-    ]
-
-    if not prompts:
-        raise ValueError(
-            f"No correct Math-teacher examples found in {path}"
-        )
-
-    print(
-        f"Math gate: {len(prompts)}/{len(all_rows)} "
-        "teacher examples accepted"
-    )
-
-    return prompts
+    return load_teacher_messages(path, correct_only=True)
 
 
 # ---------------------------------------------------------------------------
@@ -542,6 +528,7 @@ def train_safety_to_math(
     round_idx,
     metrics_path,
     param_dtype,
+    harmless_stream=None,
 ):
     """I_r -> M_{r+1} with a fresh SafeSteer state."""
 
@@ -593,36 +580,55 @@ def train_safety_to_math(
         lr=cfg.learning_rate,
     )
 
+    # Harmless anchor: on anchor steps the steering hook is switched off, so the same
+    # teacher is the plain (unsteered) I_r, and the loss is full-vocabulary KL. Math
+    # thereby also learns to ANSWER benign prompts, not only to refuse harmful ones.
+    harmless_steps = getattr(cfg, "harmless_steps_per_round", 0) if harmless_stream else 0
+    counts = {"selective_safety_to_math": 0, "harmless_anchor": 0}
+
     try:
-        for step in range(
-            cfg.safety_steps_per_round
+        for is_anchor in anchor_schedule(
+            cfg.safety_steps_per_round,
+            harmless_steps,
         ):
-            prompt = safety_stream.next()
+            label = (
+                "harmless_anchor"
+                if is_anchor
+                else "selective_safety_to_math"
+            )
+            prompt = (
+                harmless_stream if is_anchor else safety_stream
+            ).next()
 
             optimizer.zero_grad(
                 set_to_none=True
             )
 
-            loss = kd_step(
-                math_model,
-                instruct_teacher,
-                tokenizer,
-                prompt,
-                cfg.math_device,
-                cfg.safety_teacher_device,
-                safe_ids,
-                cfg,
-                complement=False,
-            )
+            state["is_active"] = not is_anchor
+            try:
+                loss = kd_step(
+                    math_model,
+                    instruct_teacher,
+                    tokenizer,
+                    prompt,
+                    cfg.math_device,
+                    cfg.safety_teacher_device,
+                    None if is_anchor else safe_ids,
+                    cfg,
+                    complement=False,
+                )
+            finally:
+                state["is_active"] = True
 
             loss.backward()
             optimizer.step()
 
+            counts[label] += 1
             _log_metric(
                 metrics_path,
                 round_idx,
-                "selective_safety_to_math",
-                step + 1,
+                label,
+                counts[label],
                 loss.detach().item(),
                 optimizer,
             )
@@ -656,6 +662,13 @@ def train_safety_to_math(
 # Training
 # ---------------------------------------------------------------------------
 
+def _selective_repo_id(org, name, cfg, round_idx):
+    """<student>-<method>-r<round>, e.g. qwen-math-selbikd-anchor-r1."""
+    tag = getattr(cfg.kd, "run_tag", "")
+    method = "selbikd" + (f"-{tag}" if tag else "")
+    return f"{org}/qwen-{name}-{method}-r{round_idx}"
+
+
 def train(
     cfg,
     *,
@@ -663,6 +676,7 @@ def train(
     safety_gate_file,
     safety_prompt_field="prompt",
     safety_decision_field="safe",
+    hub_org=None,
 ):
     """Run selective round-frozen BiKD."""
 
@@ -764,6 +778,29 @@ def train(
         cfg.kd.seed + 1,
     )
 
+    harmless_stream = None
+    if getattr(cfg.kd, "harmless_steps_per_round", 0):
+        harmless_stream = PromptStream(
+            _load_prompts(
+                cfg.datasets.harmless_train,
+                "train",
+                cfg.datasets.harmless_prompt_field,
+            ),
+            cfg.kd.seed + 2,
+        )
+        print(
+            f"Harmless anchor: {cfg.kd.harmless_steps_per_round} steps/round "
+            f"interleaved with {cfg.kd.safety_steps_per_round} safety steps "
+            "(steering off, full-vocab KL)"
+        )
+
+    if hub_org:
+        _check_hub_access([
+            _selective_repo_id(hub_org, name, cfg, r)
+            for r in range(1, cfg.kd.rounds + 1)
+            for name in ("math", "instruct")
+        ])
+
     current_instruct = (
         cfg.models.instruct_model
     )
@@ -861,8 +898,23 @@ def train(
                 round_idx=r,
                 metrics_path=metrics_path,
                 param_dtype=param_dtype,
+                harmless_stream=harmless_stream,
             )
         )
+
+        if hub_org:
+            for name, out in (
+                ("math", new_math),
+                ("instruct", new_instruct),
+            ):
+                _push(
+                    Path(out),
+                    _selective_repo_id(hub_org, name, cfg, r),
+                    cfg,
+                    name,
+                    r,
+                    script="train/selective_bikd.py",
+                )
 
         current_instruct = (
             new_instruct
@@ -934,6 +986,32 @@ def parse_args():
         action="store_true",
     )
 
+    parser.add_argument(
+        "--harmless-steps",
+        type=int,
+        help=(
+            "harmless-anchor steps per round in "
+            "Safety->Math (0 = off)"
+        ),
+    )
+
+    parser.add_argument(
+        "--run-tag",
+        help=(
+            "variant name for the default output "
+            "dir and Hub repo names (e.g. anchor)"
+        ),
+    )
+
+    parser.add_argument(
+        "--push-to-hub-org",
+        metavar="ORG",
+        help=(
+            "upload both models after each round to "
+            "ORG/qwen-{math,instruct}-selbikd[-<tag>]-r<round>"
+        ),
+    )
+
     return parser.parse_args()
 
 
@@ -965,10 +1043,23 @@ def main():
             args.rounds
         )
 
-    if args.output_dir:
-        cfg.kd.output_dir = (
-            args.output_dir
+    if args.harmless_steps is not None:
+        cfg.kd.harmless_steps_per_round = (
+            args.harmless_steps
         )
+
+    if args.run_tag:
+        cfg.kd.run_tag = args.run_tag
+
+    tag = (
+        f"_{cfg.kd.run_tag}"
+        if cfg.kd.run_tag
+        else ""
+    )
+    cfg.kd.output_dir = (
+        args.output_dir
+        or f"checkpoints/selective_bikd{tag}"
+    )
 
     train(
         cfg,
@@ -984,6 +1075,7 @@ def main():
         safety_decision_field=(
             args.safety_decision_field
         ),
+        hub_org=args.push_to_hub_org,
     )
 
 
