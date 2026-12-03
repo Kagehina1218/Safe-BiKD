@@ -38,6 +38,9 @@ class SafeSteerConfig:
     voca_selection_num: int = 50
     safe_token_horizon: int = 1
     min_steered_prob: float = 1e-6
+    # Only plain English word pieces can be safe tokens (case C r2 setting,
+    # SafeSteer --safe_token_ascii_only). Used by train.selective_bikd.
+    safe_token_ascii_only: bool = True
     renormalize_selected_tokens: bool = False
     freeze_safe_token: bool = True
 

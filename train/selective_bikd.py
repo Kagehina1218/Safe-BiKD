@@ -355,7 +355,13 @@ def build_safesteer_state(
         min_steered_prob=getattr(
             safesteer_cfg,
             "min_steered_prob",
-            1e-8,
+            1e-6,
+        ),
+        # English word pieces only, as in case C r2 (keeps CJK / emoji / code out).
+        ascii_only=getattr(
+            safesteer_cfg,
+            "safe_token_ascii_only",
+            True,
         ),
     )
 
