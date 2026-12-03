@@ -529,8 +529,13 @@ def train_safety_to_math(
     metrics_path,
     param_dtype,
     harmless_stream=None,
+    save_tokenizer=None,
 ):
-    """I_r -> M_{r+1} with a fresh SafeSteer state."""
+    """I_r -> M_{r+1} with a fresh SafeSteer state.
+
+    save_tokenizer (default: tokenizer) is saved with M_{r+1} so it keeps the Math
+    chat template; `tokenizer` (Instruct) still renders the training prompts.
+    """
 
     # Load beginning-of-round Instruct.
     # Frozen teacher: compute dtype (bf16) is enough, it is never updated.
@@ -639,7 +644,7 @@ def train_safety_to_math(
 
     out = _save(
         math_model,
-        tokenizer,
+        save_tokenizer or tokenizer,
         root,
         "math",
         round_idx,
@@ -729,6 +734,12 @@ def train(
         tokenizer.pad_token = (
             tokenizer.eos_token
         )
+
+    # Saved with every Math checkpoint so it is evaluated with its own chat
+    # template. Training still renders all prompts with `tokenizer` (Instruct).
+    math_tokenizer = AutoTokenizer.from_pretrained(
+        cfg.models.math_model
+    )
 
     param_dtype = getattr(
         torch,
@@ -852,7 +863,7 @@ def train(
 
         start_math = _save_start(
             math_start_model,
-            tokenizer,
+            math_tokenizer,
             root,
             "math",
             r,
@@ -899,6 +910,7 @@ def train(
                 metrics_path=metrics_path,
                 param_dtype=param_dtype,
                 harmless_stream=harmless_stream,
+                save_tokenizer=math_tokenizer,
             )
         )
 

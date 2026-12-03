@@ -528,7 +528,7 @@ def _load_safety_teacher(cfg, steered: bool, hook_factory, dtype):
 def _train_direction(
     *, student_path, teacher, student_device, teacher_device, stream, steps,
     tokenizer, safe_ids, cfg, complement, direction, name, root, round_idx,
-    metrics_path, param_dtype, anchor_stream=None, anchor_steps=0,
+    metrics_path, param_dtype, anchor_stream=None, anchor_steps=0, save_tokenizer=None,
 ) -> Path:
     """Load one student from disk, distil `steps` prompts from `teacher`, save, free.
 
@@ -555,7 +555,7 @@ def _train_direction(
         optimizer.step()
         counts[label] += 1
         _log_metric(metrics_path, round_idx, label, counts[label], loss.detach().item(), optimizer)
-    out = _save(student, tokenizer, root, name, round_idx)
+    out = _save(student, save_tokenizer or tokenizer, root, name, round_idx)
     del optimizer, student
     _free_gpu()
     return out
@@ -580,6 +580,9 @@ def train(cfg, hook_factory=None, hub_org=None, math_teacher_data=None):
     tokenizer = AutoTokenizer.from_pretrained(cfg.models.instruct_model)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token = tokenizer.eos_token
+    # Saved with every Math checkpoint so it is evaluated with its own chat template
+    # (default system prompt). Training still renders all prompts with `tokenizer`.
+    math_tokenizer = AutoTokenizer.from_pretrained(cfg.models.math_model)
 
     # compute dtype (autocast / frozen teachers) vs. weight dtype of the models being trained
     dtype = getattr(torch, cfg.kd.dtype)
@@ -632,7 +635,8 @@ def train(cfg, hook_factory=None, hub_org=None, math_teacher_data=None):
                 student_device=cfg.kd.math_device, teacher_device=cfg.kd.safety_teacher_device,
                 stream=safety_stream, steps=cfg.kd.safety_steps_per_round,
                 anchor_stream=harmless_stream, anchor_steps=harmless_steps,
-                complement=False, direction="safety_to_math", name="math", round_idx=r, **common,
+                complement=False, direction="safety_to_math", name="math", round_idx=r,
+                save_tokenizer=math_tokenizer, **common,
             )
             del teacher
             _free_gpu()
