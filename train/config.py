@@ -101,6 +101,8 @@ class KDConfig:
     # "original" = the untrained Instruct model in every round (behaviour before 2026-12-04).
     # Identical in round 1.
     safety_teacher: str = "current"
+    # "both" = BiKD; "math_to_instruct" = one-way on-policy math KD (original Math -> Instruct).
+    directions: str = "both"
 
 
 @dataclass

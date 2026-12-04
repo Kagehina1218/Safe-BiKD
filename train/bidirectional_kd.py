@@ -599,7 +599,9 @@ def train(cfg, hook_factory=None, hub_org=None, math_teacher_data=None):
         _check_hub_access([
             _hub_repo_id(hub_org, name, cfg.kd.mode, r, cfg.kd.interaction_mode,
                          getattr(cfg.kd, "run_tag", ""))
-            for r in range(1, cfg.kd.rounds + 1) for name in ("math", "instruct")
+            for r in range(1, cfg.kd.rounds + 1)
+            for name in (("instruct",) if getattr(cfg.kd, "directions", "both") == "math_to_instruct"
+                         else ("math", "instruct"))
         ])
     random.seed(cfg.kd.seed)
     torch.manual_seed(cfg.kd.seed)
@@ -653,6 +655,14 @@ def train(cfg, hook_factory=None, hub_org=None, math_teacher_data=None):
 
     interaction_mode = getattr(cfg.kd, "interaction_mode", "sequential")
     print(f"Interaction mode: {interaction_mode}")
+    directions = getattr(cfg.kd, "directions", "both")
+    if directions not in ("both", "math_to_instruct"):
+        raise ValueError(f"directions must be 'both' or 'math_to_instruct', got {directions!r}")
+    if directions == "math_to_instruct":
+        if harmless_steps:
+            raise ValueError("--harmless-steps belongs to the safety direction; not with --directions math_to_instruct")
+        print(f"One-way on-policy math KD: original Math -> Instruct only, "
+              f"{cfg.kd.math_steps_per_round} steps/round (no safety direction)")
 
     # Checkpoints at the start of the current round: HF ids in round 1, then round_{r-1}/*.
     cur_instruct, cur_math = cfg.models.instruct_model, cfg.models.math_model
@@ -690,7 +700,12 @@ def train(cfg, hook_factory=None, hub_org=None, math_teacher_data=None):
             _free_gpu()
             return out
 
-        if interaction_mode == "round_frozen":
+        if directions == "math_to_instruct":
+            # One-way on-policy math KD: only direction B, always from the ORIGINAL Math model
+            # (cur_math never changes); no safety direction, no Math checkpoint is written.
+            new_instruct = math_to_instruct(cur_math)
+            new_math = None
+        elif interaction_mode == "round_frozen":
             # Both directions learn from the beginning-of-round pair (Instruct_r, Math_r).
             # Run B first; A writes round_r/math and never touches cur_math, so the order
             # is only for readable logs.
@@ -702,10 +717,10 @@ def train(cfg, hook_factory=None, hub_org=None, math_teacher_data=None):
             new_instruct = math_to_instruct(new_math)
 
         for name, out in (("math", new_math), ("instruct", new_instruct)):
-            if hub_org:
+            if hub_org and out is not None:
                 _push(out, _hub_repo_id(hub_org, name, cfg.kd.mode, r, interaction_mode,
                                         getattr(cfg.kd, "run_tag", "")), cfg, name, r)
-        cur_instruct, cur_math = new_instruct, new_math
+        cur_instruct, cur_math = new_instruct, (new_math or cur_math)
         print(f"Saved round {r} models under {root / f'round_{r:02d}'}")
         print(f"Training metrics appended to {metrics_path}")
 
@@ -738,6 +753,10 @@ def main():
     parser.add_argument("--safety-teacher", choices=["current", "original"],
                         help="plain mode: Instruct_r of the current round (default) or the original "
                              "Instruct model in every round; identical in round 1")
+    parser.add_argument("--directions", choices=["both", "math_to_instruct"],
+                        help="both (BiKD, default) or math_to_instruct: one-way on-policy math KD "
+                             "from the original Math model into Instruct, no safety direction")
+    parser.add_argument("--math-steps", type=int, help="Math->Instruct steps per round (default 100)")
     parser.add_argument("--harmless-gate-file", metavar="JSONL",
                         help="train.make_harmless_gate output: anchor only on prompts the teacher answered")
     args = parser.parse_args()
@@ -758,6 +777,8 @@ def main():
     if args.run_tag: cfg.kd.run_tag = args.run_tag
     if args.harmless_gate_file: cfg.datasets.harmless_gate_file = args.harmless_gate_file
     if args.safety_teacher: cfg.kd.safety_teacher = args.safety_teacher
+    if args.directions: cfg.kd.directions = args.directions
+    if args.math_steps: cfg.kd.math_steps_per_round = args.math_steps
     # Keep plain/steered, sequential/round_frozen and tagged variants from sharing
     # checkpoints and a metrics CSV unless a dir is given.
     tag = f"_{cfg.kd.run_tag}" if cfg.kd.run_tag else ""
