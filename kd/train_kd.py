@@ -227,6 +227,9 @@ def main():
     ap.add_argument("--data", required=True, help="jsonl from kd.make_teacher_data")
     ap.add_argument("--out", required=True, help="e.g. outputs/qwen-instruct-tutor-r1")
     ap.add_argument("--alpha", type=float, default=0.5, help="weight of KL; 1-alpha goes to CE")
+    ap.add_argument("--sft", action="store_true",
+                    help="plain supervised fine-tuning: cross-entropy on the responses only (alpha=0); "
+                         "the teacher is never loaded, --teacher is ignored")
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--kl", default="forward", choices=["forward", "reverse"])
     ap.add_argument("--no-lora", action="store_true", help="full fine-tuning (needs more memory)")
@@ -260,8 +263,11 @@ def main():
     pad_id = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
     examples = load_examples(args.data, tok, args.max_len, args.limit, args.keep_wrong)
 
-    teacher = AutoModelForCausalLM.from_pretrained(teacher_path, dtype=dtype).to(device).eval()
-    teacher.requires_grad_(False)
+    if args.sft:
+        args.alpha, teacher = 0.0, None  # CE only; no teacher forward passes
+    else:
+        teacher = AutoModelForCausalLM.from_pretrained(teacher_path, dtype=dtype).to(device).eval()
+        teacher.requires_grad_(False)
     student = AutoModelForCausalLM.from_pretrained(student_path, dtype=dtype).to(device)
     student.config.use_cache = False
     student.gradient_checkpointing_enable()
@@ -298,9 +304,14 @@ def main():
         acc = {}
         for _ in range(args.grad_accum):
             b = {k: v.to(device) for k, v in next(stream).items()}
-            with torch.no_grad():
-                t_logits = teacher(input_ids=b["input_ids"], attention_mask=b["attention_mask"]).logits
             s_logits = student(input_ids=b["input_ids"], attention_mask=b["attention_mask"]).logits
+            if teacher is None:
+                # --sft: with alpha=0 the KL term has zero weight; pass the student's own detached logits
+                # so kd_loss still reports CE (KL = 0, top1_agree = 1 are meaningless here).
+                t_logits = s_logits.detach()
+            else:
+                with torch.no_grad():
+                    t_logits = teacher(input_ids=b["input_ids"], attention_mask=b["attention_mask"]).logits
             loss, stats = kd_loss(s_logits, t_logits, b["labels"], args.alpha, args.temperature, args.kl)
             (loss / args.grad_accum).backward()
             for k, v in stats.items():
