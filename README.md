@@ -1,4 +1,4 @@
-# 10-617 Project: Bidirectional Knowledge Distillation for Safety and Capability
+Bidirectional Knowledge Distillation for Safety and Capability
 
 Two 1.5B experts teach each other:
 - `Qwen/Qwen2.5-Math-1.5B-Instruct` (capable at math) learns **safety** from the safe model (SafeSteer).
